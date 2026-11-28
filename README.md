@@ -31,6 +31,12 @@
 | **None** | 远程 Ubuntu 服务器（用户自己的 VPS/家用机） | 不需要 | 手机性能弱、代码在服务器上、想要 24h 在线 agent | 远程已装 `opencode serve`；可选 Tailscale/SSH 隧道 |
 | **Ubuntu** | 手机本地 proot 容器 | **预打包进 APK（full 变体）或首启下载（lite 变体）** | 离线可用、代码在手机/网盘、零服务器成本 | 设备 ≥ 6GB RAM（建议）、arm64 |
 
+### V2 runtime assets
+
+- `oc-ubuntu-arm64.tar.gz`: Ubuntu 24.04 ARM64 rootfs and tools only; CI keeps the existing 160 MiB compressed rootfs limit.
+- `opencode-linux-arm64.tar.gz`: official OpenCode V2.4.2 ARM64 binary archive, separately SHA-256 verified.
+- `manifest.json`: schema v2 records both assets. The installer validates both and places the binary in staging `/usr/local/bin/opencode` before atomically committing the rootfs.
+
 两种模式**共用官方 OpenCode V2 Web UI**，由当前 Server 根路径提供页面；唯一区别是 baseUrl 指向本机 `127.0.0.1:{port}` 还是远程地址。Android 原生层仅保留运行时控制和必要设置入口；终端、会话与聊天交互全部由官方 V2 Web UI 提供，不再另做终端页或 V1 会话 UI。
 
 ---
