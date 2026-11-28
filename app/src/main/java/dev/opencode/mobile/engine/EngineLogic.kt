@@ -45,11 +45,9 @@ internal fun prootRuntimeEnvironment(
     put("PROOT_LOADER", File(nativeLibraryDir, PROOT_LOADER_FILE).absolutePath)
     put("PROOT_TMP_DIR", File(prootTmpDir).absolutePath)
 
-    // The Android host and Ubuntu guest are both AArch64. PRoot otherwise classifies
-    // matching ELF e_machine values as host binaries and bypasses -q, even after L1
-    // selected QEMU because direct exec from the app-private rootfs was denied.
-    // Force guest ELFs through QEMU in QEMU mode so Ubuntu's glibc PT_INTERP is not
-    // handed to Android's native exec loader.
+    // Use QEMU only when the external PRoot loader is not available. In DIRECT mode,
+    // PRoot executes its host-side loader from nativeLibraryDir, which then maps the
+    // guest ELF; raw ProcessBuilder EACCES on a rootfs file is not a reason to bypass it.
     if (mode == ExecMode.QEMU) {
         put("PROOT_FORCE_FOREIGN_BINARY", "1")
     }
