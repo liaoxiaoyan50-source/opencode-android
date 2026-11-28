@@ -859,25 +859,32 @@ class EngineService : Service() {
     private fun now(): String = java.time.LocalDateTime.now().withNano(0).toString()
 
     /** full/lite 内置 manifest 读取; schemaVersion!=1 按 P1 §3.1 拒绝(提示升级 App) */
+    /** full/lite 内置 manifest 读取; split-asset schema v2 必须完整。 */
     private fun readBundledManifest(): SnapshotManifest? = runCatching {
         val raw = assets.open("snapshot/manifest.json").bufferedReader().readText()
-        fun s(k: String) = Regex("\"$k\"\\s*:\\s*\"([^\"]+)\"").find(raw)!!.groupValues[1]
-        val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)").find(raw)
-            ?.groupValues?.get(1)?.toIntOrNull()
-        if (schema != 2) throw IllegalStateException("manifest schemaVersion=$schema, 需要升级 App 到 split-asset V2 版本")
-        // schema v2: rootfs 与 OpenCode 官方二进制分离，缺少任一字段均拒绝安装。
-        val fileName = s("file")
-        val minApp = s("minAppVersion")
+        fun stringField(key: String): String =
+            Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"([^\"]+)\"")
+                .find(raw)?.groupValues?.get(1)
+                ?: throw IllegalStateException("manifest 缺少字段: $key")
+        fun longField(key: String): Long =
+            Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*(\\d+)")
+                .find(raw)?.groupValues?.get(1)?.toLong()
+                ?: throw IllegalStateException("manifest 缺少或无效字段: $key")
+
+        val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)")
+            .find(raw)?.groupValues?.get(1)?.toIntOrNull()
+        require(schema == 2) { "manifest schemaVersion=$schema, 需要 split-asset V2 版本" }
+
         SnapshotManifest(
-            snapshotVersion = s("snapshotVersion"),
-            ocVersion = s("ocVersion"),
-            sha256 = s("sha256"),
-            size = Regex("\\"size\\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(),
-            file = fileName,
-            minAppVersion = minApp,
-            engineFile = s("engineFile"),
-            engineSha256 = s("engineSha256"),
-            engineSize = Regex("\\"engineSize\\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(),
+            snapshotVersion = stringField("snapshotVersion"),
+            ocVersion = stringField("ocVersion"),
+            sha256 = stringField("sha256"),
+            size = longField("size"),
+            file = stringField("file"),
+            minAppVersion = stringField("minAppVersion"),
+            engineFile = stringField("engineFile"),
+            engineSha256 = stringField("engineSha256"),
+            engineSize = longField("engineSize"),
         )
     }.getOrNull()
 
