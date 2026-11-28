@@ -396,9 +396,31 @@ class EngineClient(
     /** V2 GET /api/info: 服务就绪自检 + None 模式连通测试。 */
     suspend fun health(): ApiResult<JSONObject> = callJson("GET", OpenCodeV2.INFO_PATH, null)
 
-    /** Create a one-time V2 browser pairing code using the server's Basic Auth endpoint. */
-    suspend fun createPairingCode(): ApiResult<JSONObject> =
-        callJson("POST", "/api/pair", JSONObject())
+    /**
+     * Create a one-time V2 browser pairing code.
+     * server.pair has no request body in the V2 OpenAPI contract, so bypass the
+     * legacy /doc-driven JSON body builder and send an empty POST with Basic Auth.
+     */
+    suspend fun createPairingCode(): ApiResult<JSONObject> = try {
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/pair")
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+            http.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    ApiResult.Ok(JSONObject(text), response.code)
+                } else {
+                    ApiResult.Err(response.code, text.ifBlank { "HTTP ${response.code}" })
+                }
+            }
+        }
+    } catch (error: IOException) {
+        ApiResult.Network(error.message ?: "网络错误")
+    } catch (error: Exception) {
+        ApiResult.Err(-1, error.message ?: "配对码解析失败")
+    }
 
     suspend fun listSessions(): ApiResult<JSONArray> = callArray("GET", "/session")
 
