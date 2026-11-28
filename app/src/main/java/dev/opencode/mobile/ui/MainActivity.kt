@@ -30,8 +30,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,41 +93,28 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 // ─────────────────────────── 导航 ───────────────────────────
 
 private sealed class Nav {
-    data object Sessions : Nav()               // 会话列表(SessionsPane)
-    data class Chat(val sessionId: String) : Nav() // 聊天(ChatPane)
-    data object Settings : Nav()               // 设置(SettingsScreen)
-    data object Terminal : Nav()               // 终端形态(TerminalScreen)
+    data object Web : Nav()
+    data object Settings : Nav()
+    data object Terminal : Nav()
 }
 
 @Composable
 fun AppRoot(app: AppController) {
     val client by app.client.collectAsState()
-    var nav by remember { mutableStateOf<Nav>(Nav.Sessions) }
-    val chat = remember { ChatController(app.scope) }
+    val engineState by EngineBus.state.collectAsState()
+    var nav by remember { mutableStateOf<Nav>(Nav.Web) }
 
-    // client 变化 = 凭据变化: 引擎重启(password 轮换, P3 §7.1「勿跨重启缓存旧值」)/
-    // None 配置变更/模式切换 → ChatController 取消旧订阅、以新凭据重建并全量重载
-    LaunchedEffect(client) { chat.bind(client) }
+    BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
 
-    // [P1-5 修复] 组合离开时(Activity 销毁/转屏/进程重建)显式解绑 ChatController。
-    // 此前只依赖 scope.cancel 的时序, 订阅句柄从未被显式 cancel。
-    // 配额归还由 SseConnection.run 的 finally 单点负责(P0-2), dispose 保证语义明确。
-    DisposableEffect(Unit) {
-        onDispose { chat.dispose() }
-    }
-
-    BackHandler(enabled = nav != Nav.Sessions) { nav = Nav.Sessions }
-
-    when (val n = nav) {
-        Nav.Sessions -> SessionsPane(
-            chat = chat, app = app,
-            onOpenSession = { id -> chat.open(id); nav = Nav.Chat(id) },
+    when (nav) {
+        Nav.Web -> OfficialWebScreen(
+            client = client,
+            engineState = engineState,
             onOpenSettings = { nav = Nav.Settings },
             onOpenTerminal = { nav = Nav.Terminal },
         )
-        is Nav.Chat -> ChatPane(chat = chat, onBack = { chat.open(null); nav = Nav.Sessions })
-        Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Sessions })
-        Nav.Terminal -> TerminalScreen(onBack = { nav = Nav.Sessions })
+        Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
+        Nav.Terminal -> TerminalScreen(onBack = { nav = Nav.Web })
     }
 }
 
