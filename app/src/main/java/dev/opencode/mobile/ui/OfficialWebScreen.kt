@@ -52,7 +52,6 @@ internal fun OfficialWebScreen(
     client: EngineClient?,
     engineState: EngineState,
     onOpenSettings: () -> Unit,
-    onOpenTerminal: () -> Unit,
 ) {
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
@@ -65,7 +64,6 @@ internal fun OfficialWebScreen(
             title = "OpenCode V2",
             onBack = null,
             actions = {
-                TextButton(onClick = onOpenTerminal) { Text("终端") }
                 TextButton(onClick = onOpenSettings) { Text("设置") }
             },
         )
