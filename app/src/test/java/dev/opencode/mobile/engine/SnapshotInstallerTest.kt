@@ -109,6 +109,29 @@ class SnapshotInstallerTest {
         assertTrue(!File(base, "rootfs.old").exists(), "旧目录暂存必须已清理")
     }
 
+    @Test
+    fun `archive root directory entry is accepted when filesDir is reached through a symlink`() = runTest {
+        // Android may expose filesDir through an alias (for example /data/data) while
+        // canonicalFile resolves it to another path (for example /data/user/0).
+        // A tar root entry "." / "./" resolves to the canonical staging root and is safe.
+        val alias = File(base.parentFile, "${base.name}-alias")
+        Files.createSymbolicLink(alias.toPath(), base.toPath())
+        try {
+            installer = SnapshotInstaller(SnapshotInstaller.Dirs.fromFilesDir(alias))
+            val tar = makeTarGz(mapOf("./" to "", "./usr/local/bin/opencode" to "OC-BIN"))
+
+            install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-root-entry"))
+
+            assertEquals("v-root-entry", installer.installedVersion())
+            assertEquals(
+                "OC-BIN",
+                File(installer.rootfsDir, "usr/local/bin/opencode").readText(),
+            )
+        } finally {
+            Files.deleteIfExists(alias.toPath())
+        }
+    }
+
     // ── 2. SHA-256 失败 → 拒绝且不写 ready ──
 
     @Test
