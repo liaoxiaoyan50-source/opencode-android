@@ -677,6 +677,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Test 16KB emulator smoke script (mock adb)
+        run: bash scripts/test-ci-smoke-16kb.sh
+
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -687,28 +690,8 @@ jobs:
           arch: x86_64
           emulator-options: >-
             -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
-          script: |
-            PS=$(adb shell getconf PAGESIZE | tr -d '\r')
-            echo "PAGESIZE=$PS"
-            if [ "$PS" != "16384" ]; then
-              echo "::error::PAGESIZE=$PS != 16384, 非 16KB page 镜像 (C3 第 3 项)"
-              exit 1
-            fi
-            APK=apks/full/release/app-full-release.apk
-            if adb install -r "$APK"; then
-              # Resolve the actual PackageManager-selected directory instead of assuming
-              # /data/app/*/lib/arm64 (Android 16 install paths contain split directories).
-              LIBDIR="$(adb shell dumpsys package dev.opencode.mobile | tr -d '\r' | sed -n 's/.*nativeLibraryDir=\([^ ]*\).*/\1/p' | head -n1)"
-              echo "nativeLibraryDir=$LIBDIR"
-              if [ -n "$LIBDIR" ] && adb shell "[ -x '$LIBDIR/libproot.so' ] && [ -x '$LIBDIR/libproot-loader.so' ] && '$LIBDIR/libproot.so' --version"; then
-                echo "libproot + external loader OK: $LIBDIR"
-              else
-                echo "::warning::nativeLibraryDir 下 PRoot/外置 loader 检查失败 (Gate1/1b 已对 APK 内 ELF 做硬校验)"
-              fi
-            else
-              echo "::warning::Full APK 安装失败(ABI 与模拟器不匹配, 非阻断; ELF 对齐由 Gate1/1b 硬保证)"
-            fi
-            echo "smoke 完成"
+          # This action executes each script line in a separate shell process. Keep this as one command.
+          script: bash scripts/ci-smoke-16kb.sh
 
   # ④ job_release: GitHub Release 发布 (仅 tag 运行; 冒烟运行在本 job 级 if 直接 skip)
   # job 级 if 与 needs 交互: needs 前置失败时默认 skip (if 内未用 failure()/always() 状态函数),
