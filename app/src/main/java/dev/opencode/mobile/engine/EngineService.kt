@@ -335,9 +335,36 @@ class EngineService : Service() {
         runCatching { writeOcAuth() }
             .onFailure { return fail("oc-auth 注入失败", it.stackTraceToString()) }
 
-        // 步骤3: PROOT_TMP_DIR 就绪(P2b §5-3: 启动前确保存在且可写, loader 运行期提取于此)
-        runCatching { prootTmpDir.mkdirs() }
-            .onFailure { return fail("缓存目录不可写", it.stackTraceToString()) }
+        // 步骤3: Android W^X 兼容的外置 PRoot loader 必须位于 nativeLibraryDir。
+        // 不再允许 PRoot 把 loader 临时释放到 app-writable cache（untrusted_app 不可 exec）。
+        val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
+        if (!externalLoader.isFile || !externalLoader.canExecute()) {
+            return fail(
+                "PRoot 外置 Loader 缺失或不可执行",
+                "期望路径: ${externalLoader.absolutePath}\n" +
+                    "exists=${externalLoader.exists()}, isFile=${externalLoader.isFile}, " +
+                    "canRead=${externalLoader.canRead()}, canExecute=${externalLoader.canExecute()}\n" +
+                    "请重新安装包含 libproot-loader.so 的 Full APK；不能从 cache 临时解包 loader。",
+            )
+        }
+        appendEngineNote(
+            "[${now()}] [preflight] PROOT_LOADER=${externalLoader.absolutePath} " +
+                "exists=true executable=true"
+        )
+
+        // PROOT_TMP_DIR 只作为普通临时文件目录；不再承载可执行 loader。
+        runCatching {
+            if (!prootTmpDir.isDirectory && !prootTmpDir.mkdirs()) {
+                error("mkdirs 返回 false: ${prootTmpDir.absolutePath}")
+            }
+            check(prootTmpDir.isDirectory) { "不是目录: ${prootTmpDir.absolutePath}" }
+            check(prootTmpDir.canWrite()) { "不可写: ${prootTmpDir.absolutePath}" }
+            val probe = File.createTempFile("proot-preflight-", ".tmp", prootTmpDir)
+            check(probe.delete()) { "无法删除临时探针文件: ${probe.absolutePath}" }
+        }.onFailure {
+            return fail("PRoot 临时目录不可用", it.stackTraceToString())
+        }
+        appendEngineNote("[${now()}] [preflight] PROOT_TMP_DIR=${prootTmpDir.absolutePath} writable=true")
 
         // 步骤4: ExecCompat L1 选模式(结果落盘 {filesDir}/.exec-mode, P1 §3.2)
         currentMode = ExecCompat.detect(rootfs, nativeDir, filesDir)
@@ -524,7 +551,13 @@ class EngineService : Service() {
     private fun startEngineProcess(mode: ExecMode, port: Int): Process =
         ProcessBuilder(buildProotCommand(mode, port))
             .redirectErrorStream(true)
-            .apply { environment()["PROOT_TMP_DIR"] = prootTmpDir.absolutePath }
+            .apply {
+                // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
+                // the only app-owned directory Android permits to exec under W^X.
+                environment().putAll(
+                    prootRuntimeEnvironment(nativeDir, prootTmpDir.absolutePath)
+                )
+            }
             .start()
 
     /**
