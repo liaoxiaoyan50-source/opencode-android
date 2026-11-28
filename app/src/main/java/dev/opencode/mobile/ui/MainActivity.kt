@@ -1,17 +1,11 @@
 /**
- * MainActivity.kt — 应用入口与导航(会话 ↔ 聊天 ↔ 设置 ↔ 终端)
+ * MainActivity.kt — 应用入口与导航（官方 V2 Web UI ↔ 设置 ↔ 终端）
  *
- * 设计思路(契约出处见行内注释):
- *   1. 包名/类名 = dev.opencode.mobile.ui.MainActivity —— P3 EngineService companion
- *      MAIN_ACTIVITY 常量(L798)经 Class.forName 定位通知点击落点, 重构类名必须同步 P3(P3 §7.1)。
- *   2. 注入时序(P3 §7.1 关键): onCreate 第一时间设置 Settings.authJsonProvider ——
- *      早于任何 EngineService.start 调用; 回调在引擎 bootSequence 写 oc-auth/auth.json 时
- *      触发(P3 L535-541), 文本仅经内存传递, UI 层不持久化明文(P1 §3.4 安全红线)。
- *   3. 自动拉起: Ubuntu 本地模式且引擎处于 Stopped 时 EngineService.start(M1-1: 开 App
- *      90 秒内可对话; Failed 终态不自动重启, 由用户在设置页处置或转 None 模式)。
- *   4. 导航为轻量 sealed 状态机(不引 navigation-compose, 减少 UI 层依赖面);
- *      client 由 AppController 流式供给, 其变化(引擎重启 password 轮换/None 配置变更)
- *      经 LaunchedEffect 传给 ChatController 重建订阅(P3 §7.1)。
+ * Android 原生层负责 PRoot/Ubuntu 运行时、引擎生命周期、凭据注入与 WebView 容器；
+ * 聊天、会话、模型设置等主交互由 OpenCode V2 Server 自带的官方 Web UI 提供。
+ * EngineClient 在该入口仅用于 V2 服务信息探测和配对码请求；不再驱动 V1 原生聊天页。
+ *
+ * 包名和 MainActivity 类名保持稳定，EngineService 的通知点击依赖该入口。
  */
 package dev.opencode.mobile.ui
 
