@@ -43,8 +43,19 @@ class EngineServiceTest {
     }
 
     @Test
-    fun `qemu mode inserts -q right after -w per contract`() {
+    fun `normal QEMU command does not keep syscall tracing enabled`() {
         val cmd = service().buildProotCommand(ExecMode.QEMU, 49376)
+        val iq = cmd.indexOf("-q")
+        assertTrue(iq >= 0)
+        assertTrue(
+            cmd[iq + 1].endsWith("libqemu_aarch64.so"),
+            "常规 QEMU 启动不应长期启用 -strace: ${cmd[iq + 1]}",
+        )
+    }
+
+    @Test
+    fun `qemu mode inserts -q right after -w per contract`() {
+        val cmd = service().buildProotCommand(ExecMode.QEMU, 49376, traceQemu = true)
         val iw = cmd.indexOf("-w")
         val iq = cmd.indexOf("-q")
         assertTrue(iw >= 0 && iq >= 0, "QEMU 模式须含 -w 与 -q")
