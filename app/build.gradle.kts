@@ -161,18 +161,16 @@ android {
 val validateFullSnapshotAssets = tasks.register("validateFullSnapshotAssets") {
     doLast {
         val dir = file("src/full/assets/snapshot")
-        // [G-8] 内嵌资产用 .tgz(不能用 .gz): AAPT2 会自动解压 .gz 并去后缀, 导致 app 按
-        // 原名 assets.open 失败。CI 注入时同样落到 .tgz。
-        val tar = file("src/full/assets/snapshot/oc-ubuntu-arm64.tgz")
+        // Keep the .tgz suffix: Android's asset pipeline may transparently unpack .gz files.
+        val rootfs = file("src/full/assets/snapshot/oc-ubuntu-arm64.tgz")
+        val engine = file("src/full/assets/snapshot/opencode-linux-arm64.tgz")
         val manifest = file("src/full/assets/snapshot/manifest.json")
-        if (!tar.isFile || !manifest.isFile) {
+        if (!rootfs.isFile || !engine.isFile || !manifest.isFile) {
             throw GradleException(
-                "full 变体快照资产缺失（期望 ${tar.name} 与 ${manifest.name} 位于 ${dir}）。\n" +
-                    "CI 侧由 release.yml 'Inject snapshot into full variant assets' 注入；" +
-                    "本地构建请先放置产物，或改用 lite 变体冒烟（无需快照）。"
+                "full V2 assets missing (expected ${rootfs.name}, ${engine.name}, and ${manifest.name} in ${dir}).\n" +
+                    "CI injects these from the split-asset snapshot artifact; local builds must provide all three."
             )
         }
-        // 内容一致性（sha256/size/C1 schema）由 release.yml gate ③ 负责，此处仅防缺失
     }
 }
 tasks.matching { it.name == "mergeFullAssets" }.configureEach {
