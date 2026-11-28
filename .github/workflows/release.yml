@@ -128,16 +128,16 @@ jobs:
             || { echo "::error::engine size 不一致: manifest=${EXPECTED_ENGINE_SIZE} actual=${ACTUAL_ENGINE_SIZE}"; exit 1; }
           echo "gate 3 PASS: oc=${OC_VERSION} rootfs=${ACTUAL_SHA} engine=${ACTUAL_ENGINE_SHA} size=${ACTUAL_SIZE}"
 
-      - name: Verify snapshot smoke (tar 可读 + opencode 二进制存在)
+      - name: Verify snapshot smoke (rootfs and engine archives)
         run: |
-          test -f dist/oc-ubuntu-arm64.tar.gz
-          test -f dist/opencode-linux-arm64.tar.gz
-          test -f dist/manifest.json
+          test -s dist/oc-ubuntu-arm64.tar.gz
+          test -s dist/opencode-linux-arm64.tar.gz
+          test -s dist/manifest.json
           if tar -tzf dist/oc-ubuntu-arm64.tar.gz | grep -q 'usr/local/bin/opencode'; then
-            echo "::error::rootfs snapshot must not bundle the separate OpenCode binary"
+            echo "::error::rootfs snapshot unexpectedly contains the separately distributed OpenCode binary"
             exit 1
           fi
-          tar -tzf dist/opencode-linux-arm64.tar.gz | grep -Eq '(^|/)opencode
+          tar -tzf dist/opencode-linux-arm64.tar.gz | grep -Eq '(^|/)opencode$'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -468,16 +468,21 @@ jobs:
       # [G-8] 断言 full APK 内嵌快照资产名未被 AAPT2 改写(.gz 会被自动解压去后缀)。
       # 历史 bug: 注入的 oc-ubuntu-arm64.tar.gz 被打成 assets/snapshot/oc-ubuntu-arm64.tar
       # (402MB 未压缩) → app 按原名 assets.open 失败 → 误回退 lite 网络下载 → 快照安装失败。
-      - name: "Gate 5: bundled snapshot asset name intact"
+      - name: "Gate 5: split snapshot assets intact"
         run: |
           APK=app/build/outputs/apk/full/release/app-full-release.apk
           ENTRIES="$(unzip -Z1 "${APK}" | grep '^assets/snapshot/' || true)"
-          echo "${ENTRIES}" | grep -q "assets/snapshot/opencode-linux-arm64.tgz" \\
-            || { echo "::error::Gate5 FAIL: full APK 缺独立 OpenCode V2 二进制资产"; exit 1; }
-          echo "full APK snapshot assets:"; echo "${ENTRIES}"
-          echo "${ENTRIES}" | grep -q 'assets/snapshot/oc-ubuntu-arm64.tgz' \
-            || { echo "::error::Gate5 FAIL: full APK 缺 assets/snapshot/oc-ubuntu-arm64.tgz（被 AAPT 改名/丢失？）"; exit 1; }
-          echo "Gate5 PASS: 内嵌快照资产名完好"
+          echo "full APK snapshot assets:"
+          echo "${ENTRIES}"
+          echo "${ENTRIES}" | grep -q 'assets/snapshot/oc-ubuntu-arm64.tgz' || {
+            echo "::error::Gate5 FAIL: full APK 缺 rootfs snapshot asset"
+            exit 1
+          }
+          echo "${ENTRIES}" | grep -q 'assets/snapshot/opencode-linux-arm64.tgz' || {
+            echo "::error::Gate5 FAIL: full APK 缺独立 OpenCode V2 binary asset"
+            exit 1
+          }
+          echo "Gate5 PASS: split assets present"
 
       - name: "Gate 1b: packaged .so alignment recheck (from APK)"
         run: |
