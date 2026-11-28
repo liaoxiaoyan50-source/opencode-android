@@ -29,6 +29,14 @@ internal fun compareSemver(a: String, b: String): Int {
  */
 internal const val PROOT_LOADER_FILE = "libproot-loader.so"
 
+/**
+ * A failed raw execve() of a guest file is not enough to require QEMU:
+ * PRoot itself execs its host-side loader from nativeLibraryDir and that loader
+ * maps the guest ELF. Use QEMU only when that external loader is unavailable.
+ */
+internal fun execModeAfterPermissionDenied(hasExternalLoader: Boolean): ExecMode =
+    if (hasExternalLoader) ExecMode.DIRECT else ExecMode.QEMU
+
 internal fun prootRuntimeEnvironment(
     nativeLibraryDir: String,
     prootTmpDir: String,
