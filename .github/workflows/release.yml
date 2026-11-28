@@ -48,7 +48,9 @@ on:
   push:
     branches: [main]        # 自动冒烟主触发: 推 main 即跑, 无需任何 token
     tags: ["v*"]            # 正式发布入口 (P1 §5.5); branches 与 tags 为 OR 语义
-  pull_request:\n    branches: [main]        # 升级分支 PR 也执行完整编译与单测\n  workflow_dispatch: {}     # 手动触发备用: device-validator 冒烟入口, 视同冒烟不发 Release
+  pull_request:
+    branches: [main]        # upgrade branch PR compile/test
+  workflow_dispatch: {}     # 手动触发备用: device-validator 冒烟入口, 视同冒烟不发 Release
 
 permissions:
   contents: read            # 最小权限基线; job_snapshot/job_android/job_release 经 job 级 permissions 显式提权 (终裁 #4 拆分)
