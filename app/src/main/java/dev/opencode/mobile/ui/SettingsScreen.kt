@@ -4,7 +4,7 @@
  * 设计思路(契约出处见行内注释):
  *   1. 引擎模式切换: Ubuntu 本地 / None 远程(P1 §5.4; prefs ui_settings/engine_mode)。
  *   2. None 模式表单(P1 §3.4): 地址 http(s)://host[:port] + 可选用户名/密码 + 连通测试按钮
- *      (GET /global/health); 明文 http 显示警示; 密码仅 Keystore 密文持久化(M2-5)。
+ *      (GET /api/info); 明文 http 显示警示; 密码仅 Keystore 密文持久化(M2-5)。
  *   3. Provider Key 管理(P1 §5.4/M2-5): KeyVault 用 AndroidKeyStore AES-256-GCM 加密,
  *      prefs 只存密文(iv|ciphertext base64); auth.json 文本经 Settings.authJsonProvider
  *      内存回调提供给引擎层, UI 层自身不持久化明文(P3 §7.1 注入点)。
@@ -157,8 +157,6 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     // None 模式表单本地态(保存前不落任何存储)
     val savedUrl = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
         .getString(AppController.KEY_REMOTE_URL, "").orEmpty()
-    val savedUser = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
-        .getString(AppController.KEY_REMOTE_USER, "").orEmpty()
     var url by remember { mutableStateOf(savedUrl) }
     var pass by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<String?>(null) }
