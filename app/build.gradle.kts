@@ -215,6 +215,9 @@ dependencies {
 
 // [诊断] 测试失败时打印完整异常栈(默认仅一行摘要)。CI 失败排查必需。
 tasks.withType<Test>().configureEach {
+    // Robolectric's default repo1.maven.org endpoint is intermittently rate-limited in CI.
+    // Use Maven Central's canonical Apache endpoint for android-all-instrumented downloads.
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
