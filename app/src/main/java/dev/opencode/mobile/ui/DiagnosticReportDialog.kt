@@ -29,15 +29,7 @@ internal fun DiagnosticReportDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("信息") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(report, fontFamily = FontFamily.Monospace)
-            }
-        },
+        text = { DiagnosticReportContent(report) },
         confirmButton = {
             Row {
                 TextButton(onClick = { clipboard.setText(AnnotatedString(report)) }) {
@@ -49,4 +41,15 @@ internal fun DiagnosticReportDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun DiagnosticReportContent(report: String) {
+    Column(
+        modifier = Modifier
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Text(report, fontFamily = FontFamily.Monospace)
+    }
 }
