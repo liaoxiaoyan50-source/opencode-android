@@ -18,6 +18,7 @@
 package dev.opencode.mobile.ui
 
 import android.util.Log
+import dev.opencode.mobile.engine.OpenCodeV2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -317,7 +318,7 @@ class EngineClient(
     private val auth = Interceptor { chain ->
         chain.proceed(
             chain.request().newBuilder()
-                .header("Authorization", Credentials.basic(username, password))
+                .header("Authorization", Credentials.basic("opencode", password))
                 .build()
         )
     }
@@ -393,7 +394,7 @@ class EngineClient(
     // ── REST 端点(路径 = P1 §3.4 冻结清单) ──
 
     /** /global/health: 状态卡自检 + None 模式连通测试(P1 §3.4 / M2-3) */
-    suspend fun health(): ApiResult<JSONObject> = callJson("GET", "/global/health", null)
+    suspend fun health(): ApiResult<JSONObject> = callJson("GET", OpenCodeV2.INFO_PATH, null)
 
     suspend fun listSessions(): ApiResult<JSONArray> = callArray("GET", "/session")
 
