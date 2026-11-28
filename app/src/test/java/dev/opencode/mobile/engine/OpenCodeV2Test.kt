@@ -1,0 +1,24 @@
+package dev.opencode.mobile.engine
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+class OpenCodeV2Test {
+    @Test
+    fun infoUrlTargetsV2ApiAndNormalizesBaseUrl() {
+        assertEquals("http://127.0.0.1:49375/api/info", OpenCodeV2.infoUrl("http://127.0.0.1:49375/"))
+        assertEquals("https://example.test/opencode/api/info", OpenCodeV2.infoUrl("https://example.test/opencode"))
+    }
+
+    @Test
+    fun readsVersionFromV2InfoResponse() {
+        assertEquals("2.4.2", OpenCodeV2.parseVersion("""{"version":"2.4.2","latest":"2.4.2"}"""))
+    }
+
+    @Test
+    fun rejectsLegacyHealthPayloadAndHtmlFallback() {
+        assertNull(OpenCodeV2.parseVersion("""{"healthy":true,"version":""}"""))
+        assertNull(OpenCodeV2.parseVersion("<!doctype html><html></html>"))
+    }
+}
