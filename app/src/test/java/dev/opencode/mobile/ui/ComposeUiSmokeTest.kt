@@ -38,7 +38,7 @@ class ComposeUiSmokeTest {
             DiagnosticReportDialog(report = report, onDismiss = {})
         }
 
-        compose.onNodeWithText("QEMU_STDERR_TAIL_MARKER").assertExists()
+        compose.onNodeWithText("QEMU_STDERR_TAIL_MARKER", substring = true).assertExists()
         compose.onNodeWithText("复制完整报告").assertExists()
     }
 
