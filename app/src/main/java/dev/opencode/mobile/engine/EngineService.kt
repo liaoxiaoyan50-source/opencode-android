@@ -864,7 +864,7 @@ class EngineService : Service() {
         fun s(k: String) = Regex("\"$k\"\\s*:\\s*\"([^\"]+)\"").find(raw)!!.groupValues[1]
         val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)").find(raw)
             ?.groupValues?.get(1)?.toIntOrNull()
-        if (schema != 1) throw IllegalStateException("manifest schemaVersion=$schema, 需要升级 App")
+        if (schema != 2) throw IllegalStateException("manifest schemaVersion=$schema, 需要升级 App 到 split-asset V2 版本")
         // schema v2: rootfs 与 OpenCode 官方二进制分离，缺少任一字段均拒绝安装。
         val fileName = s("file")
         val minApp = s("minAppVersion")
