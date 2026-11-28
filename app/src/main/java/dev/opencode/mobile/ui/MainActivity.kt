@@ -89,7 +89,6 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 private sealed class Nav {
     data object Web : Nav()
     data object Settings : Nav()
-    data object Terminal : Nav()
 }
 
 @Composable
@@ -105,10 +104,8 @@ fun AppRoot(app: AppController) {
             client = client,
             engineState = engineState,
             onOpenSettings = { nav = Nav.Settings },
-            onOpenTerminal = { nav = Nav.Terminal },
         )
         Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
-        Nav.Terminal -> TerminalScreen(onBack = { nav = Nav.Web })
     }
 }
 
