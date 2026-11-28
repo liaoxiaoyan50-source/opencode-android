@@ -180,7 +180,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             Text(engineStateText(engineState), style = MaterialTheme.typography.labelMedium)
             if (engineState is EngineState.Failed) {
                 val d = (engineState as EngineState.Failed).diagnostics
-                TextButton(onClick = { probeResult = d.take(600) }) { Text("查看诊断报告") }
+                TextButton(onClick = { probeResult = d }) { Text("查看诊断报告") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { EngineService.start(context) }) { Text("启动本地引擎") } // P3 §7.1
@@ -295,11 +295,9 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
         }
 
         if (probeResult != null) {
-            AlertDialog(
-                onDismissRequest = { probeResult = null },
-                title = { Text("信息") },
-                text = { Text(probeResult.orEmpty(), fontFamily = FontFamily.Monospace) },
-                confirmButton = { TextButton(onClick = { probeResult = null }) { Text("关闭") } },
+            DiagnosticReportDialog(
+                report = probeResult.orEmpty(),
+                onDismiss = { probeResult = null },
             )
         }
     }
