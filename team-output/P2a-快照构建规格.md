@@ -15,7 +15,7 @@
 | # | 内容 | 版本策略 | 解压后（估） | 压缩后（估） | 预算备注 |
 |---|------|----------|--------------|--------------|----------|
 | 1 | Ubuntu Base 24.04.2 arm64（minbase，cdimage 直链） | 锁定 `UBUNTU_BASE_VER=24.04.2` | ~95MB | ~30MB | README §4.1 基线口径 |
-| 2 | opencode linux-arm64 单文件二进制（glibc 版） | 锁定 `OC_VERSION=1.18.34`，直链 release 资产 `opencode-linux-arm64.tar.gz` | ~105–115MB | ~50MB | 任务书口径 40–50MB 与 README ~55MB 的中值；Bun 二进制压缩比高，**以首版 CI 实测回填** |
+| 2 | opencode linux-arm64 单文件二进制（glibc 版） | 锁定 `OC_VERSION=2.4.2`，直链 release 资产 `opencode-linux-arm64.tar.gz` | ~105–115MB | ~50MB | 任务书口径 40–50MB 与 README ~55MB 的中值；Bun 二进制压缩比高，**以首版 CI 实测回填** |
 | 3 | 工具链 `PKGS`（13 组，骨架清单冻结） | apt（24.04 源，`--no-install-recommends`） | ~75–85MB | ~28–32MB | 逐项分解见 §1.2 |
 | 4 | 预配置（resolv.conf、profile.d、opencode.json 模板、locale C.UTF-8） | 随脚本 | <1MB | <1MB | |
 | — | **合计** | | **~280MB** | **~110–120MB** | 解压 ≤320 ✓；压缩落在 120–160 预算内，**距 160MB 门禁余量约 40–50MB** |
@@ -60,7 +60,7 @@
 
 裁剪动作 = 改 `build-snapshot.sh` 的 `PKGS` / tar 参数 → **必须同步更新 P2a §1.2 表格与回传主理人**，不允许脚本单方面悄悄改。
 
-### 1.4 门禁口径（定稿）
+### 1.4 V2.4.2 首轮实测基线\n\n- 2026-11-28 GitHub Actions run #88 中，官方 ARM64 V2.4.2 二进制安装与 `opencode --version` 冒烟成功，输出 `opencode v2.4.2`。\n- 首轮完整 rootfs tar.gz 为 193,619,557 字节，超过 160 MiB 门禁 25,847,397 字节；该值作为未执行裁剪时的可复现基线。\n- 本轮按 §1.3 第 1 步从归档中排除 `/usr/share/doc`、`/usr/share/man`、`/usr/share/info`，随后必须重新构建实测；如仍超限，继续按 §1.3 的既定顺序，不能提高门禁或未经验证改用 musl。\n\n### 1.5 门禁口径（定稿）
 
 - **160MB ≡ 160 MiB ≡ 167772160 字节**；实际字节数**严格大于**门禁即 fail（等于放行）。
 - 脚本内判断：`SIZE > 160*1024*1024`（`build-snapshot.sh` §[6/6]）；CI 侧独立复核同口径（§3.1）。
@@ -83,7 +83,7 @@
 |------|----------|----------|------------------|
 | `schemaVersion` | 常量 `SCHEMA_VERSION=1` | `--argjson`（int） | 固定 1；App 读到非 1 拒绝安装 |
 | `snapshotVersion` | `$(date -u +%Y%m%d)-oc${OC_VERSION}` | `--arg` | 格式 `YYYYMMDD-oc<ocVersion>`，纯字典序比较；`-u` 消除 runner 时区漂移 |
-| `ocVersion` | `OC_VERSION`（默认 1.18.34，与 release.yml env 同口径） | `--arg` | 与 `GET /global/health` 的 version 前缀一致（chroot 冒烟已断言二进制 `--version` 含此值） |
+| `ocVersion` | `OC_VERSION`（默认 2.4.2，与 release.yml env 同口径） | `--arg` | 与 `GET /api/info` 返回的 version 一致（chroot 冒烟已断言二进制 `--version` 含此值） |
 | `ubuntuBase` | `UBUNTU_BASE_VER=24.04.2` | `--arg` | 诊断与追溯，不做逻辑判断 |
 | `file` | `SNAP_NAME=oc-ubuntu-arm64.tar.gz` | `--arg` | 固定文件名，lite 变体按此拉取 |
 | `sha256` | `sha256sum` 压缩包全文 | `--arg` | 64 位小写 hex；App 安装流式校验，不匹配整目录回滚 |
