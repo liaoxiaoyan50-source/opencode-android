@@ -3,6 +3,7 @@ package dev.opencode.mobile.engine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
 
 class OpenCodeV2Test {
     @Test
@@ -19,6 +20,13 @@ class OpenCodeV2Test {
     @Test
     fun pairingUrlUsesTheOfficialCookieExchangeRoute() {
         assertEquals("http://127.0.0.1:49375/auth/connect/abc123", OpenCodeV2.pairUrl("http://127.0.0.1:49375/", "abc123"))
+    }
+
+    @Test
+    fun pairingUrlRejectsPathInjection() {
+        assertFailsWith<IllegalArgumentException> {
+            OpenCodeV2.pairUrl("http://127.0.0.1:49375", "../admin")
+        }
     }
 
     @Test
