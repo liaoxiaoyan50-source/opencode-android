@@ -714,7 +714,6 @@ class EngineService : Service() {
                 }
             } catch (_: Exception) { /* 流随进程退出关闭, 正常路径 */ }
         }
-    }
 
     private fun appendEngineNote(line: String) {
         runCatching { File(filesDir, "engine.log").appendText(line + "\n") }
