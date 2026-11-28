@@ -312,19 +312,37 @@ jobs:
         run: |
           APP_VERSION_NAME="${GITHUB_REF_NAME#v}"
           if ! [[ "${APP_VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::warning::非 vX.Y.Z tag (branch push 冒烟 / 手动触发), APK 版本号回落 0.0.0-local"
-            APP_VERSION_NAME="0.0.0-local"
+            # 开发/PR 冒烟包也必须满足快照 manifest.minAppVersion。
+            # 旧值 0.0.0-local 会被语义版本门禁判定低于 1.0.0，导致 App 启动时
+            # 自动拉起的本地引擎立即 FAILED；用户误以为还要手动配置远程服务。
+            echo "::notice::非 vX.Y.Z tag (PR / branch smoke), 使用最低兼容 App 版本 1.0.0"
+            APP_VERSION_NAME="1.0.0"
           fi
           IFS=. read -r VMA VMI VPA <<< "${APP_VERSION_NAME}"
           echo "APP_VERSION_NAME=${APP_VERSION_NAME}"          >> "$GITHUB_ENV"
-          # [run#45 根因修复] branch push 冒烟 0.0.0-local → APP_VERSION_CODE=0 → AGP 配置期
-          # 硬拒 "versionCode is set to 0, but it should be a positive integer" → gradle wrapper
-          # 与全部构建失败 (run#43/44/45 step 14 三连挂同一根因, wrapper-gen.log 实锤)。
-          # gradle 侧兜底是 "未注入回落 1", 被显式注入 0 绕过; 修注入端: 钳最小合法值 1。
-          # tag 路径 X.Y.Z 至少 0.0.1 → code>=1 恒真, 不受影响。
           APP_VERSION_CODE=$(( 10#$VMA * 1000000 + 10#$VMI * 1000 + 10#$VPA ))
           [ "${APP_VERSION_CODE}" -ge 1 ] || APP_VERSION_CODE=1
           echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+
+          # Release blocker: fail closed if any APK version is below the snapshot's
+          # minimum supported App version. This protects PR/debug APKs as well as tags.
+          MIN_APP_VERSION="$(jq -r '.minAppVersion' dist/manifest.json)"
+          version_lt() {
+            local a1 a2 a3 b1 b2 b3
+            IFS=. read -r a1 a2 a3 <<< "$1"
+            IFS=. read -r b1 b2 b3 <<< "$2"
+            for pair in "$a1:$b1" "$a2:$b2" "$a3:$b3"; do
+              local left="${pair%%:*}" right="${pair#*:}"
+              if (( 10#${left} < 10#${right} )); then return 0; fi
+              if (( 10#${left} > 10#${right} )); then return 1; fi
+            done
+            return 1
+          }
+          if version_lt "${APP_VERSION_NAME}" "${MIN_APP_VERSION}"; then
+            echo "::error::APK versionName ${APP_VERSION_NAME} < snapshot minAppVersion ${MIN_APP_VERSION}; refusing to publish a non-startable App"
+            exit 1
+          fi
+          echo "App version gate PASS: ${APP_VERSION_NAME} >= ${MIN_APP_VERSION}"
 
       - name: "Release blocker: third-party SHA256 must be configured"
         run: |
