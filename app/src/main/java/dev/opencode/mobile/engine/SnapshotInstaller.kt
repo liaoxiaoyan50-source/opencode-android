@@ -43,6 +43,10 @@ data class SnapshotManifest(
     val file: String = "oc-ubuntu-arm64.tar.gz",
     /** 快照要求的最低 App 版本(C1 `minAppVersion`); 空串=不校验。lite 下载/安装前须比对 */
     val minAppVersion: String = "",
+    /** Separate official OpenCode binary archive metadata (kept outside the rootfs size budget). */
+    val engineFile: String? = null,
+    val engineSha256: String? = null,
+    val engineSize: Long = 0L,
 )
 
 /** 安装进度: phase 用于 UI 分段展示(校验/解压/收尾) */
@@ -107,6 +111,7 @@ class SnapshotInstaller(
         openStream: () -> InputStream,
         totalBytes: Long,
         manifest: SnapshotManifest?,
+        beforeCommit: (File) -> Unit = {},
         onProgress: (InstallProgress) -> Unit = {},
     ): Unit = withContext(Dispatchers.IO) {
         // [0] 清理上一次的半成品: state!=ready 视为脏数据
@@ -194,6 +199,10 @@ class SnapshotInstaller(
 
         // [2] 升级场景: 把旧 rootfs 里的运行期数据搬进新 rootfs(会话库/用户工作区)
         if (rootfsDir.exists()) migrateUserDirs(rootfsDir, tmpDir)
+
+        // [2b] Install separately verified runtime components before commit. Any failure
+        // leaves the current rootfs untouched and prevents a false "ready" marker.
+        beforeCommit(tmpDir)
 
         // [3] 原子替换: 同分区 rename
         //
