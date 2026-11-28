@@ -15,6 +15,20 @@ import kotlin.test.assertTrue
 class ExecCompatTest {
 
     @Test
+    fun `permission denied uses PRoot external loader before falling back to QEMU`() {
+        assertEquals(
+            ExecMode.DIRECT,
+            execModeAfterPermissionDenied(hasExternalLoader = true),
+            "Android host exec denial must not force QEMU when PRoot's external loader is executable",
+        )
+        assertEquals(
+            ExecMode.QEMU,
+            execModeAfterPermissionDenied(hasExternalLoader = false),
+            "QEMU remains the fallback only when the external loader is unavailable",
+        )
+    }
+
+    @Test
     fun `detect returns QEMU when rootfs env missing`() {
         val base = Files.createTempDirectory("execcompat").toFile()
         try {
