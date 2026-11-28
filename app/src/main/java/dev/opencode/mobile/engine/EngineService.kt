@@ -12,8 +12,8 @@
  *              命中特征串(P1 §3.2 四条 + P2b §6 正面 7 条; 负面样例 "can't sanitize binding"
  *              强制排除防误判) → 删 .exec-mode + 清 PROOT_TMP_DIR → 强制 QEMU 重试一次 →
  *              仍失败进 FAILED 终态(诊断报告 + None 远程模式引导文案)。
- *   3. 启动参数(P1 §3.6 C6): 端口 4096..4160 探测首个空闲口; env -i 全量注入 guest 环境
- *      变量; 健康检查 GET /global/health 指数退避 300ms 起上限 2s, 总超时 60s。
+ *   3. 启动参数(P1 §3.6 C6): 端口 49375..49435 探测首个空闲口; env -i 全量注入 guest 环境
+ *      变量; 健康检查 GET /api/info 指数退避 300ms 起上限 2s, 总超时 60s。
  *   4. 保活(P1 D8): Foreground Service(dataSync) + PARTIAL WakeLock(上限 6h 可配) +
  *      崩溃守护退避 30s→1m→2m、10 分钟窗内 3 连败进 FAILED 终态(冻结参数)。
  *   5. 安全红线: 引擎仅绑 127.0.0.1; Basic Auth 口令 = SecureRandom 32 位小写 hex(P1 §3.4),
@@ -236,7 +236,7 @@ class EngineService : Service() {
     // ——— 核心字段 ———
     private var engineProcess: Process? = null      // proot 子进程句柄
     private var engineJob: Job? = null              // 守护协程(bootSequence → superviseEngine)
-    private var currentPort = 0                     // 本轮端口(4096..4160 内探测)
+    private var currentPort = 0                     // 本轮端口(49375..49435 内探测)
     private var currentMode = ExecMode.DIRECT       // 当前生效的执行模式(诊断引用)
     private var enginePassword = ""                 // 本轮 Basic Auth 口令(随机, 仅内存)
     private var wakeLock: PowerManager.WakeLock? = null
@@ -489,9 +489,9 @@ class EngineService : Service() {
             .start()
 
     /**
-     * 轮询 /global/health(opencode 官方就绪端点, P1 §3.4/§3.6):
-     * 指数退避 300ms 起、上限 2s, 总超时 60s; 超时返回 null 触发 L2/D8 失败处理。
-     * 请求携带 Basic Auth(用户名固定 opencode, P1 §3.4)。
+     * 轮询 V2 GET /api/info (V1 /global/health 已移除):
+     * V2 返回 JSON server info，其中 version 用于判断服务就绪。
+     * 指数退避 300ms 起、上限 2s，总超时 60s；请求使用固定用户名 opencode 的 Basic Auth。
      */
     private suspend fun awaitHealthy(): String? {
         var gap = HEALTH_INTERVAL_MIN_MS
@@ -500,14 +500,12 @@ class EngineService : Service() {
             runCatching {
                 http.newCall(
                     Request.Builder()
-                        .url("http://127.0.0.1:$currentPort/global/health")
+                        .url(OpenCodeV2.infoUrl("http://127.0.0.1:$currentPort"))
                         .header("Authorization", Credentials.basic("opencode", enginePassword))
                         .build()
                 ).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                            ?.let { return it }
+                        OpenCodeV2.parseVersion(resp.body?.string().orEmpty())?.let { return it }
                     }
                 }
             }
@@ -540,7 +538,7 @@ class EngineService : Service() {
             "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
             "HTTPS_PROXY=${Settings.proxy(this)}",
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
-            "OPENCODE_SERVER_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
+            "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
         // bind 挂载清单: 顺序无关但内容定死(P1 §3.5 C5)
         val binds = listOf(
@@ -577,7 +575,7 @@ class EngineService : Service() {
         authDir.mkdirs()
         val auth = File(authDir, "auth.json")
         auth.writeText(Settings.authJson(this))
-        File(authDir, "opencode.json").writeText("""{"autoupdate": false, "share": "disabled"}""")
+        File(authDir, "opencode.json").writeText("""{"update": "disable", "share": "disabled"}""")
         restrictOwner600(auth) // P1 §3.5: auth.json 权限 600
     }
 
@@ -698,7 +696,7 @@ class EngineService : Service() {
             }
         }.getOrNull() ?: return
         if (!healthVersion.startsWith(expected)) {
-            appendEngineNote("[${now()}] [warn] /global/health version=$healthVersion 与快照 ocVersion=$expected 前缀不一致(P1 §3.1)")
+            appendEngineNote("[${now()}] [warn] /api/info version=$healthVersion 与快照 ocVersion=$expected 前缀不一致(P1 §3.1)")
         }
     }
 
@@ -794,7 +792,7 @@ class EngineService : Service() {
     }
 
     /**
-     * 端口分配: 4096..4160 内以 ServerSocket 探测首个空闲口(P1 §3.6 定稿范围)。
+     * 端口分配: 49375..49435 内以 ServerSocket 探测首个空闲口(P1 §3.6 定稿范围)。
      * 探测与占用存在 TOCTOU 竞态 — P1 §7-5 已定稿接受(绑定失败由健康检查超时兜底), 仅记录不修。
      */
     private fun allocatePort(): Int =
@@ -855,8 +853,8 @@ class EngineService : Service() {
         private const val HEX = "0123456789abcdef"                                // 小写 hex 字符池
 
         // P1 §3.6: 端口探测范围(定稿)
-        private const val PORT_MIN = 4096
-        private const val PORT_MAX = 4160
+        private const val PORT_MIN = OpenCodeV2.PORT_RANGE_START
+        private const val PORT_MAX = OpenCodeV2.PORT_RANGE_END
 
         // P1 §3.6: 健康检查参数(定稿)
         private const val HEALTH_TIMEOUT_MS = 60_000L
