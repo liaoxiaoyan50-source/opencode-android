@@ -2,8 +2,8 @@
 
 > **声明**：本项目为社区驱动的第三方打包工程，"OpenCode" 名称仅用于标识所封装的上游工具。本项目与 OpenCode 官方团队无关、非官方出品。上游项目：https://github.com/anomalyco/opencode （Apache-2.0）；构建脚本所引用的 proot（GPL-2.0+）、qemu（GPL-2.0+）等组件许可见 `team-output/P2b-原生编译说明.md` 与 P5 发布运维说明的第三方许可条款。
 
-> 本地引擎 = **None**（纯远程客户端）/ **Ubuntu**（本地 proot 快照引擎）· 快照预打包 · 免 root · 免 Termux 依赖
-> 版本：v1.0（2026-10-07）· OpenCode 目标版本 ≥ 1.18 · 分发方式：GitHub Releases 侧载
+> 本地引擎 = **None**（远程 V2 服务）/ **Ubuntu**（本地 proot 快照引擎）· 快照预打包 · 免 root · 免 Termux 依赖
+> 升级目标：官方 OpenCode V2.4.2 · Android WebView 承载服务端内置 Web UI · GitHub Actions 构建 APK
 
 ---
 
