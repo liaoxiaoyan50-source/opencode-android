@@ -9,7 +9,7 @@
 
 ## 0. 一句话结论
 
-**Android App 负责运行时和 WebView 容器；OpenCode V2 Server 自带官方 Web UI。** App 将 Ubuntu 24.04 ARM64 rootfs 与官方 `opencode` 二进制打包为快照，首次启动解压后由 proot 启动 `opencode serve`，WebView 访问本机回环地址根路径，直接显示官方 V2 页面。端口动态探测 `49375..49435`，避开手机上已有的 `4096` 服务。`None` 远程模式复用同一 WebView，直接连接用户配置的 OpenCode V2 Server。
+**Android App 负责运行时和 WebView 容器；OpenCode V2 Server 自带官方 Web UI。** App 将 Ubuntu 24.04 ARM64 rootfs 与官方 `opencode` 二进制作为两个独立、分别 SHA-256 校验的资产打包；rootfs 受 160 MiB 门禁约束。首次启动时先解压 rootfs，再把官方二进制安装进暂存 rootfs，全部校验通过后原子提交，再由 proot 启动 `opencode serve`，WebView 访问本机回环地址根路径，直接显示官方 V2 页面。端口动态探测 `49375..49435`，避开手机上已有的 `4096` 服务。`None` 远程模式复用同一 WebView，直接连接用户配置的 OpenCode V2 Server。
 
 ### 可行性依据（均已验证，非假设）
 
@@ -31,7 +31,7 @@
 | **None** | 远程 Ubuntu 服务器（用户自己的 VPS/家用机） | 不需要 | 手机性能弱、代码在服务器上、想要 24h 在线 agent | 远程已装 `opencode serve`；可选 Tailscale/SSH 隧道 |
 | **Ubuntu** | 手机本地 proot 容器 | **预打包进 APK（full 变体）或首启下载（lite 变体）** | 离线可用、代码在手机/网盘、零服务器成本 | 设备 ≥ 6GB RAM（建议）、arm64 |
 
-两种模式**共用官方 OpenCode V2 Web UI**，由当前 Server 根路径提供页面；唯一区别是 baseUrl 指向本机 `127.0.0.1:{port}` 还是远程地址。Android 原生层保留运行时控制、设置与终端入口，不再自行实现一套 V1 会话 API。
+两种模式**共用官方 OpenCode V2 Web UI**，由当前 Server 根路径提供页面；唯一区别是 baseUrl 指向本机 `127.0.0.1:{port}` 还是远程地址。Android 原生层仅保留运行时控制和必要设置入口；终端、会话与聊天交互全部由官方 V2 Web UI 提供，不再另做终端页或 V1 会话 UI。
 
 ---
 
