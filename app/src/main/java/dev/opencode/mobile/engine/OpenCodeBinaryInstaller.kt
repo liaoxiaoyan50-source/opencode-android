@@ -42,7 +42,7 @@ internal object OpenCodeBinaryInstaller {
                     while (true) {
                         val entry = tar.nextTarEntry ?: break
                         val basename = entry.name.removePrefix("./").trimEnd('/').substringAfterLast('/')
-                        if (entry.isDirectory || basename != "opencode") continue
+                        if (!entry.isFile || basename != "opencode") continue
                         if (found) {
                             throw IllegalStateException("OpenCode binary archive contains multiple opencode files")
                         }
