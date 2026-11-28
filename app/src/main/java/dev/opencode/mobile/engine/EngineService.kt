@@ -369,6 +369,12 @@ class EngineService : Service() {
         // 步骤4: ExecCompat L1 选模式(结果落盘 {filesDir}/.exec-mode, P1 §3.2)
         currentMode = ExecCompat.detect(rootfs, nativeDir, filesDir)
 
+        // QEMU 是 Android 宿主侧 AArch64 可执行文件。先脱离 PRoot 单独运行 --version，
+        // 将“QEMU 自身崩溃”与“QEMU 内执行 guest ELF 时崩溃”分开诊断。
+        if (currentMode == ExecMode.QEMU) {
+            probeQemuHostBinary()?.let { return fail("QEMU 宿主程序自检失败", it) }
+        }
+
         // 步骤5: 本轮 Basic Auth 口令(P1 §3.4: SecureRandom 32 位小写 hex, 仅内存, 重启即轮换)
         enginePassword = randomToken(32)
 
@@ -470,6 +476,7 @@ class EngineService : Service() {
     private suspend fun superviseEngine(initialMode: ExecMode) {
         var mode = initialMode
         var l2 = L2State.NONE
+        var qemuDiagnosticAttempted = false
         var backoffMs = BACKOFF_INITIAL_MS
         val failureTimes = ArrayDeque<Long>()   // D8: 10 分钟滑动窗失败时间戳
 
@@ -480,12 +487,13 @@ class EngineService : Service() {
             recordAttempt(mode)
 
             state.value = EngineState.Starting(mode, currentPort)
-            val proc = startEngineProcess(mode, currentPort)
+            val traceQemu = mode == ExecMode.QEMU && qemuDiagnosticAttempted
+            val proc = startEngineProcess(mode, currentPort, traceQemu)
             engineProcess = proc
             pumpEngineLog(proc, mode, currentPort)
 
             var wasReady = false
-            val version = awaitHealthy()
+            val version = awaitHealthy(proc)
             if (version != null) {
                 wasReady = true
                 warnVersionDrift(version)
@@ -502,6 +510,18 @@ class EngineService : Service() {
                 appendEngineNote("[${now()}] 引擎进程意外退出(exit=${runCatching { proc.exitValue() }.getOrDefault("?")}) → 守护重启")
             }
             if (!wasReady) killQuietly(proc)
+
+            // 首轮 QEMU 仍失败时，只追加一次带 -strace 的诊断重试。
+            // trace 结果写入 engine.log，成功后不启用 syscall trace，避免长期性能开销。
+            if (!wasReady && mode == ExecMode.QEMU && !qemuDiagnosticAttempted) {
+                qemuDiagnosticAttempted = true
+                appendEngineNote("[${now()}] [qemu-diagnostic] 首轮 QEMU 未就绪，启动一次 -strace 诊断重试")
+                continue
+            }
+            if (!wasReady && mode == ExecMode.QEMU && qemuDiagnosticAttempted) {
+                fail("QEMU 诊断重试仍失败", buildDiagnostics(mode))
+                return
+            }
 
             // —— 失败处理 ①: L2 启动自愈(P1 §3.2) ——
             // 触发条件: 健康检查 60s 超时(进程存活或退出, wasReady=false 覆盖两者)、
@@ -548,8 +568,8 @@ class EngineService : Service() {
     // ── 引擎进程与健康检查 ───────────────────────────────────────
 
     /** 拉起 proot 子进程; PROOT_LOADER 与 PROOT_TMP_DIR 都是宿主侧环境变量，不进 guest */
-    private fun startEngineProcess(mode: ExecMode, port: Int): Process =
-        ProcessBuilder(buildProotCommand(mode, port))
+    private fun startEngineProcess(mode: ExecMode, port: Int, traceQemu: Boolean = false): Process =
+        ProcessBuilder(buildProotCommand(mode, port, traceQemu))
             .redirectErrorStream(true)
             .apply {
                 // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
@@ -568,10 +588,15 @@ class EngineService : Service() {
      * V2 返回 JSON server info，其中 version 用于判断服务就绪。
      * 指数退避 300ms 起、上限 2s，总超时 60s；请求使用固定用户名 opencode 的 Basic Auth。
      */
-    private suspend fun awaitHealthy(): String? {
+    private suspend fun awaitHealthy(process: Process): String? {
         var gap = HEALTH_INTERVAL_MIN_MS
         val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            if (!process.isAlive) {
+                val exit = runCatching { process.exitValue().toString() }.getOrDefault("?")
+                appendEngineNote("[${now()}] [health] 引擎进程在 /api/info 就绪前退出(exit=$exit)，结束健康检查")
+                return null
+            }
             runCatching {
                 http.newCall(
                     Request.Builder()
@@ -601,7 +626,7 @@ class EngineService : Service() {
      *          两库均 NEEDED=0 静态产物, 无需 LD_LIBRARY_PATH)
      * 安全: serve 仅绑 127.0.0.1, 绝不暴露局域网(P1 §3.4/注意事项)。
      */
-    fun buildProotCommand(mode: ExecMode, port: Int): List<String> {
+    fun buildProotCommand(mode: ExecMode, port: Int, traceQemu: Boolean = false): List<String> {
         val proot = "$nativeDir/libproot.so"
         val qemu = "$nativeDir/libqemu_aarch64.so"
         // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
@@ -630,8 +655,11 @@ class EngineService : Service() {
             ExecMode.DIRECT -> listOf(proot, "--kill-on-exit", "-0", "-w", "/root",
                 "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray())
             // -q 位置契约: 插在 -w /root 之后(P1 §3.6 模板原样)
-            ExecMode.QEMU -> listOf(proot, "--kill-on-exit", "-0", "-w", "/root", "-q", qemu,
-                "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray())
+            ExecMode.QEMU -> listOf(
+                proot, "--kill-on-exit", "-0", "-w", "/root",
+                "-q", if (traceQemu) "$qemu -strace" else qemu,
+                "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray(),
+            )
         }
     }
 
@@ -756,6 +784,37 @@ class EngineService : Service() {
         return runCatching {
             android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE).toString()
         }.getOrDefault("unknown")
+    }
+
+    /**
+     * 运行期 QEMU 宿主二进制自检。该测试不经过 PRoot，也不启动 guest：
+     * --version 失败表示 APK 内的 QEMU 本身无法在 Android 宿主执行；
+     * 成功后再由 PRoot + -strace 诊断 guest 执行阶段。
+     */
+    private fun probeQemuHostBinary(): String? {
+        val qemu = File(nativeDir, "libqemu_aarch64.so")
+        if (!qemu.isFile || !qemu.canExecute()) {
+            return "QEMU 文件不存在或不可执行: ${qemu.absolutePath}; " +
+                "exists=${qemu.exists()}, canRead=${qemu.canRead()}, canExecute=${qemu.canExecute()}"
+        }
+        val process = runCatching {
+            ProcessBuilder(qemu.absolutePath, "--version")
+                .redirectErrorStream(true)
+                .start()
+        }.getOrElse {
+            return "无法启动 QEMU --version: ${it.stackTraceToString()}"
+        }
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            appendEngineNote("[${now()}] [qemu-preflight] --version timeout after 5s")
+            return "QEMU 宿主程序 --version 运行超过 5 秒，已终止"
+        }
+        val output = runCatching { process.inputStream.bufferedReader().readText().trim() }
+            .getOrDefault("(无法读取输出)")
+            .take(2_000)
+        val exit = process.exitValue()
+        appendEngineNote("[${now()}] [qemu-preflight] exit=$exit output=${output.replace('\n', ' ')}")
+        return if (exit == 0) null else "QEMU 宿主程序 --version 退出码=$exit\n$output"
     }
 
     private fun recordAttempt(mode: ExecMode) {
