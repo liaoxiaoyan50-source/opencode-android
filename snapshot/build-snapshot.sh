@@ -268,6 +268,10 @@ mkdir -p "${OUT_DIR}"
 # 匹配 tar 根下的两条路径及其子树，不误伤深层同名路径；与 manifest.excludes 语义对齐
 TAR_EXCLUDES=(--anchored)
 for p in "${EXCLUDE_TAR[@]}"; do TAR_EXCLUDES+=(--exclude="$p"); done
+# P2a §1.3 step 1: remove distribution documentation; none of these paths is read by
+# OpenCode, apt at runtime, or the interactive shell. Keep them out of manifest.excludes:
+# that field is reserved for mutable runtime data that SnapshotInstaller preserves.
+TAR_EXCLUDES+=(--exclude="./usr/share/doc" --exclude="./usr/share/man" --exclude="./usr/share/info")
 # 可复现三参数（P1 §5.1 冻结，实测 GNU tar 1.35 通过，见 P2a §4）：
 #   --numeric-owner   uid/gid 以数字入档，不依赖构建机账户映射
 #   --sort=name       entry 按名排序，消除文件系统遍历顺序不确定性
