@@ -17,6 +17,11 @@ class OpenCodeV2Test {
     }
 
     @Test
+    fun pairingUrlUsesTheOfficialCookieExchangeRoute() {
+        assertEquals("http://127.0.0.1:49375/auth/connect/abc123", OpenCodeV2.pairUrl("http://127.0.0.1:49375/", "abc123"))
+    }
+
+    @Test
     fun localServerPortAvoidsExistingOpenCodeDefault() {
         assertEquals(49375, OpenCodeV2.PORT_RANGE_START)
         assertEquals(49435, OpenCodeV2.PORT_RANGE_END)
