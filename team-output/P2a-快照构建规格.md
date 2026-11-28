@@ -202,10 +202,10 @@ tar 经管道喂 gzip 时，gzip 头 mtime 字段**恒为 0**（无时间戳泄�
 
 ### 5.2 → release-ops（job_snapshot 产物清单与发布纪律）
 
-1. **产物清单（缺一不可）**：`dist/oc-ubuntu-arm64.tar.gz` + `dist/manifest.json`。现 release.yml `upload-artifact name=snapshot, path: dist/` 已覆盖；②-c Release 附件两者均已列出，勿删。发布产物完整基线 = full APK + lite APK + tar.gz + manifest.json（P1 §5.5）。
+1. **产物清单（缺一不可）**：`dist/oc-ubuntu-arm64.tar.gz`（Ubuntu rootfs，受 160 MiB 门禁）+ `dist/opencode-linux-arm64.tar.gz`（官方 V2.4.2 二进制，单独 SHA-256）+ `dist/manifest.json`（schemaVersion=2，含两份资产元数据）。现 release.yml `upload-artifact name=snapshot, path: dist/` 已覆盖；Release 附件必须同时包含 rootfs tar.gz、OpenCode 二进制 tar.gz 与 manifest.json；full APK 内嵌两份 `.tgz` 资产，lite APK 首启分别下载并校验。
 2. **tar.gz 发布前禁止任何二次处理**：重压缩、重命名、转存改动字节，都会使 sha256 与 manifest 失配 → App 端安装校验失败整目录回滚（P1 §3.1）。manifest.json 文件名固定不变（lite 变体按固定名拉取）。
 3. **snapshotVersion 的日期语义**：取构建当日 UTC。UTC 23:59 push tag 时构建日期可能与 tag 日期差 1 天——诊断字段层面可接受，字典序单调性不受影响（日期前缀仍单调）。
-4. **门禁对接**：§3.1 两个 step 直接粘贴进 `job_snapshot`；口径与脚本内门禁一致（167772160 字节）。CI gate 四项中「快照体积 ≤160MB」「manifest schemaVersion==1」两项由本规格交付，其余两项（16KB 对齐、extractNativeLibs）归 native-builder/release-ops。
+4. **门禁对接**：§3.1 两个 step 直接粘贴进 `job_snapshot`；口径与脚本内门禁一致（167772160 字节）。CI gate 四项中「rootfs 快照体积 ≤160MiB」「manifest schemaVersion==2 且两份资产 SHA/size 一致」两项由本规格交付，其余两项（16KB 对齐、extractNativeLibs）归 native-builder/release-ops。
 5. **脚本落位**：`code/build-snapshot.sh` 入仓至 `snapshot/build-snapshot.sh`（§3.3），release.yml 现有调起方式无需改动。
 
 ---
