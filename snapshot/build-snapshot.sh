@@ -350,7 +350,7 @@ jq -n \
 
 # manifest 自检：C1 必需字段与取值规则全量断言，不过即作废（防 jq 参数拼装回归）
 jq -e '
-  .schemaVersion == 1
+  .schemaVersion == 2
   and (.snapshotVersion | test("^[0-9]{8}-oc"))
   and (.ocVersion   | length > 0)
   and (.ubuntuBase  | length > 0)
@@ -361,10 +361,13 @@ jq -e '
   and (.layout == "rootfs-at-tar-root")
   and (.excludes == ["./workspace", "./root/.local/share/opencode"])
   and (.minAppVersion == "1.0.0")
+  and (.engineFile == "opencode-linux-arm64.tar.gz")
+  and (.engineSha256 | test("^[0-9a-f]{64}$"))
+  and (.engineSize | type == "number" and . > 0)
 ' "${OUT_DIR}/manifest.json" >/dev/null \
-  || die "manifest.json 未通过 C1 schema 自检（P1 §3.1）"
+  || die "manifest.json 未通过 split-asset schema v2 自检"
 
-echo "==> 完成: ${OUT_DIR}/${SNAP_NAME}"
+echo "==> 完成: rootfs ${OUT_DIR}/${SNAP_NAME} + engine ${OUT_DIR}/${OPENCODE_ASSET}"
 echo "    sha256 = ${SHA256}"
 echo "    size   = ${SIZE} 字节（门禁 ${MAX_SNAPSHOT_BYTES}，余量 $((MAX_SNAPSHOT_BYTES - SIZE)) 字节）"
 ls -lh "${OUT_DIR}"
