@@ -111,7 +111,7 @@ EXCLUDE_TAR=( "./workspace" "./root/.local/share/opencode" )
 
 # 预装工具链（P1 §5.1 冻结骨架清单；如确需增删，先在 P2a §1 做体积论证并回传主理人）
 PKGS=(
-  git curl wget ca-certificates locales
+  git curl ca-certificates locales
   ripgrep fd-find jq unzip zip less procps
   openssh-client tmux
 )
