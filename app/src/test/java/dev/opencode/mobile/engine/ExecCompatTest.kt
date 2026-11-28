@@ -37,7 +37,7 @@ class ExecCompatTest {
             val mode = ExecCompat.detect(File(base, "no-such-rootfs"), "unused-native", base)
 
             assertEquals(ExecMode.QEMU, mode)
-            assertTrue(!File(base, ".exec-mode-v2").exists(), "legacy cache must be removed")
+            assertTrue(!File(base, ".exec-mode").exists(), "legacy cache must be removed")
             assertEquals("QEMU", File(base, ".exec-mode-v2").readText(), "new cache must be written")
         } finally {
             base.deleteRecursively()
@@ -50,7 +50,7 @@ class ExecCompatTest {
         try {
             val mode = ExecCompat.detect(File(base, "no-such-rootfs"), "unused-native", base)
             assertEquals(ExecMode.QEMU, mode, "rootfs env 不存在时须回落 QEMU(快照异常兜底)")
-            assertTrue(File(base, ".exec-mode").exists(), "探测结论须落盘缓存")
+            assertTrue(File(base, ".exec-mode-v2").exists(), "探测结论须落盘新版本缓存")
         } finally {
             base.deleteRecursively()
         }
