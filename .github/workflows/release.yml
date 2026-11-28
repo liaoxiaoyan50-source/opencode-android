@@ -404,6 +404,10 @@ jobs:
           set -o pipefail
           bash native/build-proot.sh 2>&1 | tee proot-build.log
           bash native/build-qemu-user-static.sh 2>&1 | tee qemu-build.log
+          test -x app/src/main/jniLibs/arm64-v8a/libproot.so
+          test -x app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          test -x app/src/main/jniLibs/arm64-v8a/libqemu_aarch64.so
+          echo "All three executable ARM64 runtime assets are present"
           ls -l app/src/main/jniLibs/arm64-v8a/
 
       - name: "Gate 1: 16KB page alignment (check-page-align.sh)"
@@ -481,6 +485,14 @@ jobs:
               echo "::error::gate 4 FAIL: ${apk} manifest extractNativeLibs != true (D4: 库不解压 → nativeLibraryDir 无可执行文件 → 全链路不可用)"
               RC=1; }
           done
+          # The external loader is executable code and must be extracted with the
+          # other native assets into nativeLibraryDir for PROOT_LOADER.
+          for apk in app/build/outputs/apk/full/release/*.apk app/build/outputs/apk/lite/release/*.apk; do
+            unzip -Z1 "${apk}" | grep -qx 'lib/arm64-v8a/libproot-loader.so' || {
+              echo "::error::APK 内缺 lib/arm64-v8a/libproot-loader.so: ${apk}"
+              RC=1
+            }
+          done
           exit ${RC}
 
       # [G-8] 断言 full APK 内嵌快照资产名未被 AAPT2 改写(.gz 会被自动解压去后缀)。
@@ -513,8 +525,12 @@ jobs:
             # → 读 stdin 得 NULL → unzip 非零退出 → 被误判为「APK 内缺 .so」。
             # 每轮先清空 pkg 目录, 并加 -o 双保险。
             rm -rf "${TMP}/pkg"
-            unzip -q -o -j "${apk}" 'lib/arm64-v8a/libproot.so' 'lib/arm64-v8a/libqemu_aarch64.so' -d "${TMP}/pkg" \
-              || { echo "::error::APK 内缺 libproot.so/libqemu_aarch64.so: ${apk}"; RC=1; continue; }
+            unzip -q -o -j "${apk}" \
+              'lib/arm64-v8a/libproot.so' \
+              'lib/arm64-v8a/libproot-loader.so' \
+              'lib/arm64-v8a/libqemu_aarch64.so' \
+              -d "${TMP}/pkg" \
+              || { echo "::error::APK 内缺 libproot.so/libproot-loader.so/libqemu_aarch64.so: ${apk}"; RC=1; continue; }
             READELF="${READELF}" bash native/check-page-align.sh "${TMP}"/pkg/*.so || RC=1
           done
           rm -rf "${TMP}"; exit ${RC}
