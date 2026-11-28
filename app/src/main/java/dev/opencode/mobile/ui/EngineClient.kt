@@ -1,5 +1,5 @@
 /**
- * EngineClient.kt — REST + SSE 统一客户端（Ubuntu 本地 / None 远程共用，唯一差异是构造参数）
+ * EngineClient.kt — V2 服务探测/配对客户端；保留的原生 V1 REST/SSE 实现当前不接入主 UI
  *
  * 设计思路（契约出处见行内注释）:
  *   1. 双模式共用: baseUrl 由调用方给定 —— Ubuntu 模式 = EngineHandle.baseUrl(http://127.0.0.1:{port}),
@@ -393,7 +393,7 @@ class EngineClient(
 
     // ── REST 端点(路径 = P1 §3.4 冻结清单) ──
 
-    /** /global/health: 状态卡自检 + None 模式连通测试(P1 §3.4 / M2-3) */
+    /** V2 GET /api/info: 服务就绪自检 + None 模式连通测试。 */
     suspend fun health(): ApiResult<JSONObject> = callJson("GET", OpenCodeV2.INFO_PATH, null)
 
     /** Create a one-time V2 browser pairing code using the server's Basic Auth endpoint. */
