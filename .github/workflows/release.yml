@@ -48,13 +48,13 @@ on:
   push:
     branches: [main]        # 自动冒烟主触发: 推 main 即跑, 无需任何 token
     tags: ["v*"]            # 正式发布入口 (P1 §5.5); branches 与 tags 为 OR 语义
-  workflow_dispatch: {}     # 手动触发备用: device-validator 冒烟入口, 视同冒烟不发 Release
+  pull_request:\n    branches: [main]        # 升级分支 PR 也执行完整编译与单测\n  workflow_dispatch: {}     # 手动触发备用: device-validator 冒烟入口, 视同冒烟不发 Release
 
 permissions:
   contents: read            # 最小权限基线; job_snapshot/job_android/job_release 经 job 级 permissions 显式提权 (终裁 #4 拆分)
 
 env:
-  OC_VERSION: "1.18.34"     # 与 snapshot/build-snapshot.sh 默认值同一口径, 升级两处同步改
+  OC_VERSION: "2.4.2"     # 与 snapshot/build-snapshot.sh 默认值同一口径, 升级两处同步改
   # [G-5] 锁定 NDK 版本(此前 "Locate NDK" 取 ls|sort -V|tail -1 = 随 runner 镜像漂移,
   # 同代码可能产出不同 .so)。升级需同步 app/build.gradle.kts 的 ndkVersion。
   NDK_VERSION: "30.0.16248370"
