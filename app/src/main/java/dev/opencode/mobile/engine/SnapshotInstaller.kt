@@ -148,9 +148,15 @@ class SnapshotInstaller(
             TarArchiveInputStream(gz).use { tar ->
                 while (true) {
                     val entry = tar.nextTarEntry ?: break
-                    val target = File(tmpDir, entry.name).canonicalFile
-                    // 安全: 拒绝路径穿越(../../)与绝对路径条目
-                    if (!target.path.startsWith(tmpDir.canonicalPath + File.separator) && target != tmpDir) {
+                    // Canonicalize the staging root once and compare canonical paths on both
+                    // sides. Android filesDir may be reached through a symlink alias; a valid
+                    // tar root entry ("." / "./") then resolves to canonicalRoot and must be
+                    // accepted, while traversal remains outside the canonical root.
+                    val canonicalRoot = tmpDir.canonicalFile
+                    val target = File(canonicalRoot, entry.name).canonicalFile
+                    val insideRoot = target == canonicalRoot ||
+                        target.path.startsWith(canonicalRoot.path + File.separator)
+                    if (!insideRoot) {
                         throw SecurityException("快照包含非法路径: ${entry.name}")
                     }
                     if (entry.isDirectory) { target.mkdirs(); continue }
