@@ -396,6 +396,10 @@ class EngineClient(
     /** /global/health: 状态卡自检 + None 模式连通测试(P1 §3.4 / M2-3) */
     suspend fun health(): ApiResult<JSONObject> = callJson("GET", OpenCodeV2.INFO_PATH, null)
 
+    /** Create a one-time V2 browser pairing code using the server's Basic Auth endpoint. */
+    suspend fun createPairingCode(): ApiResult<JSONObject> =
+        callJson("POST", "/api/pair", JSONObject())
+
     suspend fun listSessions(): ApiResult<JSONArray> = callArray("GET", "/session")
 
     /** POST /session 创建会话; title 为候选键, 由 /doc schema 裁决 */
