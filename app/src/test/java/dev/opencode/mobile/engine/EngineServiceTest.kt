@@ -49,6 +49,9 @@ class EngineServiceTest {
         val iq = cmd.indexOf("-q")
         assertTrue(iw >= 0 && iq >= 0, "QEMU 模式须含 -w 与 -q")
         assertTrue(iq > iw, "-q 必须插在 -w 之后(P1 §3.6)")
-        assertTrue(cmd[iq + 1].endsWith("libqemu_aarch64.so"), "-q 后须为 libqemu 绝对路径")
+        assertTrue(
+            cmd[iq + 1].endsWith("libqemu_aarch64.so -strace"),
+            "诊断 QEMU 重试须把 -strace 传给 qemu-user: ${cmd[iq + 1]}",
+        )
     }
 }
