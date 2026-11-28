@@ -356,34 +356,73 @@ class EngineService : Service() {
      * 两路最终都汇聚到 SnapshotInstaller.install(SHA-256 → 解压 → 原子 rename)。
      */
     private suspend fun installSnapshot(manifest: SnapshotManifest) {
-        val hasBundledTar = runCatching { assets.open(SNAPSHOT_ASSET).close(); true }.getOrDefault(false)
-        if (hasBundledTar) {
-            state.value = EngineState.Installing(InstallProgress.Finishing)
+        val engineFileName = manifest.engineFile
+            ?: throw IllegalStateException("manifest 缺少 engineFile：需要独立的 OpenCode V2 二进制资产")
+        val engineSha256 = manifest.engineSha256
+            ?: throw IllegalStateException("manifest 缺少 engineSha256：拒绝安装未校验的 V2 二进制")
+        require(manifest.engineSize > 0) { "manifest engineSize 无效" }
+
+        val hasBundledAssets = runCatching {
+            assets.open(SNAPSHOT_ASSET).close()
+            assets.open(ENGINE_ASSET).close()
+            true
+        }.getOrDefault(false)
+
+        val downloaded = mutableListOf<File>()
+        try {
+            val rootfsFile: File?
+            val openRootfs: () -> java.io.InputStream
+            val openEngineArchive: () -> java.io.InputStream
+
+            if (hasBundledAssets) {
+                rootfsFile = null
+                openRootfs = SnapshotInstaller.fromAssets(this@EngineService, SNAPSHOT_ASSET)
+                openEngineArchive = SnapshotInstaller.fromAssets(this@EngineService, ENGINE_ASSET)
+            } else {
+                // lite: rootfs 与官方 OpenCode 二进制包分开下载、分别校验。
+                val base = Settings.snapshotMirror(this).ifBlank { SnapshotSource.DEFAULT_BASE }
+                val dlClient = OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.SECONDS) // 大文件下载: 不设读超时
+                    .build()
+                val downloader = LiteSnapshotDownloader(dlClient)
+                val downloadDir = File(cacheDir, "snapshot-dl")
+
+                suspend fun fetchAsset(asset: SnapshotManifest): File {
+                    val url = SnapshotSource.urlFor(base, appVersionName(), asset.file)
+                    appendEngineNote("[${now()}] [lite] 下载资产: $url")
+                    return downloader.download(url, asset, downloadDir) { rb, tb ->
+                        state.value = EngineState.Installing(InstallProgress.Verifying(rb, tb))
+                    }.also { downloaded += it }
+                }
+
+                state.value = EngineState.Installing(InstallProgress.Verifying(0, manifest.size))
+                rootfsFile = fetchAsset(manifest)
+                val engineManifest = manifest.copy(
+                    file = engineFileName,
+                    sha256 = engineSha256,
+                    size = manifest.engineSize,
+                )
+                state.value = EngineState.Installing(InstallProgress.Verifying(0, manifest.engineSize))
+                val engineArchiveFile = fetchAsset(engineManifest)
+                openRootfs = SnapshotInstaller.fromDownload(rootfsFile)
+                openEngineArchive = SnapshotInstaller.fromDownload(engineArchiveFile)
+            }
+
             installer.install(
-                openStream = SnapshotInstaller.fromAssets(this@EngineService, SNAPSHOT_ASSET),
-                totalBytes = -1, manifest = manifest,
-            ) { state.value = EngineState.Installing(it) }
-            return
+                openStream = openRootfs,
+                totalBytes = rootfsFile?.length() ?: -1L,
+                manifest = manifest,
+                beforeCommit = { stagingRoot ->
+                    // The old rootfs remains untouched until both the rootfs tar and the
+                    // separately checksummed official engine binary are installed.
+                    OpenCodeBinaryInstaller.install(stagingRoot, openEngineArchive, engineSha256)
+                },
+                onProgress = { state.value = EngineState.Installing(it) },
+            )
+        } finally {
+            downloaded.forEach { runCatching { it.delete() } }
         }
-        // lite: 下载 → 校验 → 安装
-        state.value = EngineState.Installing(InstallProgress.Verifying(0, -1))
-        val base = Settings.snapshotMirror(this).ifBlank { SnapshotSource.DEFAULT_BASE }
-        val url = SnapshotSource.urlFor(base, appVersionName(), manifest.file)
-        appendEngineNote("[${now()}] [lite] 下载快照: $url (snapshot=${manifest.snapshotVersion})")
-        val dlClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS) // 大文件下载: 不设读超时
-            .build()
-        val file = LiteSnapshotDownloader(dlClient).download(
-            url = url,
-            manifest = manifest,
-            destDir = File(cacheDir, "snapshot-dl"),
-        ) { rb, tb -> state.value = EngineState.Installing(InstallProgress.Verifying(rb, tb)) }
-        installer.install(
-            openStream = SnapshotInstaller.fromDownload(file),
-            totalBytes = file.length(), manifest = manifest,
-        ) { state.value = EngineState.Installing(it) }
-        runCatching { file.delete() } // 解压完成后压缩包无保留价值
     }
 
     /** App versionName(拼 lite 下载 tag 用; 发布时 tag = v{versionName}) */
@@ -826,13 +865,20 @@ class EngineService : Service() {
         val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)").find(raw)
             ?.groupValues?.get(1)?.toIntOrNull()
         if (schema != 1) throw IllegalStateException("manifest schemaVersion=$schema, 需要升级 App")
-        // file 字段(C1 定稿)用于 lite 下载; 缺失时回落默认名(向后兼容旧 manifest)
-        val fileName = Regex("\"file\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
-            ?: "oc-ubuntu-arm64.tar.gz"
-        // minAppVersion(C1 定稿): 快照要求的最低 App 版本; 缺失回落空串(不校验)
-        val minApp = Regex("\"minAppVersion\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1) ?: ""
-        SnapshotManifest(s("snapshotVersion"), s("ocVersion"), s("sha256"),
-            Regex("\"size\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(), fileName, minApp)
+        // schema v2: rootfs 与 OpenCode 官方二进制分离，缺少任一字段均拒绝安装。
+        val fileName = s("file")
+        val minApp = s("minAppVersion")
+        SnapshotManifest(
+            snapshotVersion = s("snapshotVersion"),
+            ocVersion = s("ocVersion"),
+            sha256 = s("sha256"),
+            size = Regex("\\"size\\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(),
+            file = fileName,
+            minAppVersion = minApp,
+            engineFile = s("engineFile"),
+            engineSha256 = s("engineSha256"),
+            engineSize = Regex("\\"engineSize\\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(),
+        )
     }.getOrNull()
 
     // ── 冻结参数与常量(出处见行内注释) ──────────────────────────
@@ -849,6 +895,7 @@ class EngineService : Service() {
         // (打包成 oc-ubuntu-arm64.tar, 402MB 未压缩) → assets.open 找不到原名 → 误回退
         // 到 lite 网络下载而失败。故内嵌资产用 .tgz 命名(AAPT 不改动)。见 KNOWN_BUGS G-8。
         private const val SNAPSHOT_ASSET = "snapshot/oc-ubuntu-arm64.tgz"
+        private const val ENGINE_ASSET = "snapshot/opencode-linux-arm64.tgz"
         private const val WAKELOCK_TAG = "opencode:engine"
         private const val HEX = "0123456789abcdef"                                // 小写 hex 字符池
 
