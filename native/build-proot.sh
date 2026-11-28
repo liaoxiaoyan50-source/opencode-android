@@ -27,8 +27,11 @@
 #     【ADR-C3-R2 修订】liblog/libandroid 平台库 NDK 仅提供 .so（无 .a），
 #     且 lld 拒绝 -static 链接动态对象，全静态物理不可行 → 改为「半静态」：
 #     自建库全静态吸入，仅允许系统库动态 NEEDED。详见 step 4 (b) 断言处。
-#   * 不设 PROOT_UNBUNDLE_LOADER（Termux 用于分离 loader 的优化）：保持 loader
-#     内嵌、运行期提取到 PROOT_TMP_DIR（engine-layer 契约已定 = app cache 目录）。
+#   * 启用 PROOT_UNBUNDLE_LOADER：把 freestanding ELF loader 独立打包为
+#     libproot-loader.so，放进 APK 的 jniLibs/nativeLibraryDir。
+#     Android 10+ untrusted_app 的 W^X 禁止从 app-writable cache 执行 loader；
+#     EngineService 通过 PROOT_LOADER 显式指向 nativeLibraryDir，PROOT_TMP_DIR
+#     只保留普通临时文件用途，不再承载可执行 loader。
 #
 # 用法：
 #   NDK_ROOT=/path/to/android-ndk-r26c bash native/build-proot.sh
@@ -62,6 +65,9 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/.build-proot}" # 全部源码与中间产物隔离在此
 STAGING="$BUILD_DIR/staging"                       # 头文件/静态库安装前缀
 JNILIBS_DIR="${JNILIBS_DIR:-$REPO_ROOT/app/src/main/jniLibs/arm64-v8a}"
+# Compile-time fallback only; Android runtime always overrides with PROOT_LOADER
+# pointing at ApplicationInfo.nativeLibraryDir/libproot-loader.so.
+PROOT_UNBUNDLE_LOADER_DIR="${PROOT_UNBUNDLE_LOADER_DIR:-/system/libexec/opencode-proot}"
 ALIGN_LDFLAG="-Wl,-z,max-page-size=16384"          # P1 C3 硬性要求
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
@@ -395,6 +401,17 @@ log "  [patch] 完成：共插入 $_PATCH_COUNT 处 include"
 
 (
   cd "$PROOT_DIR"
+  # The detached loader is executed from nativeLibraryDir at runtime. Give the
+  # compile-time fallback a stable host path; EngineService overrides it via
+  # PROOT_LOADER because PackageManager's nativeLibraryDir is install-specific.
+  LOADER_MAKEFILE="$PROOT_DIR/src/GNUmakefile"
+  LOADER_FLAGS_OLD='LOADER_LDFLAGS$1 += -static'
+  grep -Fq "$LOADER_FLAGS_OLD" "$LOADER_MAKEFILE" \
+    || die "无法定位 GNUmakefile loader 链接参数，拒绝生成未做 16KB 对齐的外置 loader"
+  sed -i 's|LOADER_LDFLAGS$1 += -static|LOADER_LDFLAGS$1 += -Wl,-z,max-page-size=16384 -static|' "$LOADER_MAKEFILE"
+  grep -Fq 'LOADER_LDFLAGS$1 += -Wl,-z,max-page-size=16384 -static' "$LOADER_MAKEFILE" \
+    || die "外置 loader 的 16KB max-page-size 链接参数注入失败"
+
   # 参数与 termux-packages packages/proot/build.sh 对齐：
   #   -C src ............................ termux/proot 构建入口为 src/GNUmakefile
   #   PROOT_WITH_LIBANDROID_SHMEM=true .. 启用 ashmem shm 分支（引用 step1 产物）
@@ -450,6 +467,7 @@ log "  [patch] 完成：共插入 $_PATCH_COUNT 处 include"
   CPPFLAGS="-DARG_MAX=131072 -DVERSION=\"${PROOT_REF#v}\" -I$STAGING/include" \
   CFLAGS="-O2" \
   LDFLAGS="$ALIGN_LDFLAG -L$STAGING/lib $SYSROOT_LDFLAGS -llog -landroid" \
+  PROOT_UNBUNDLE_LOADER="$PROOT_UNBUNDLE_LOADER_DIR" \
   make -C src -j"$JOBS" PROOT_WITH_LIBANDROID_SHMEM=true
   "$STRIP" src/proot
 )
@@ -457,13 +475,23 @@ log "  [patch] 完成：共插入 $_PATCH_COUNT 处 include"
 # ══════════════════════ 第 4 步：交付自检 + jniLibs 落地 ═════════════════════
 log "step 4/4 — 交付自检并落位 jniLibs"
 PROOT_BIN="$PROOT_DIR/src/proot"
+LOADER_BIN="$PROOT_DIR/src/loader/loader"
 [[ -s "$PROOT_BIN" ]] || die "proot 产物缺失: $PROOT_BIN"
+[[ -s "$LOADER_BIN" ]] || die "外置 PRoot loader 产物缺失: $LOADER_BIN"
 
-# (a) 架构断言：必须是 AArch64
+# (a) 架构断言：PRoot 与外置 loader 都必须是 AArch64。
 #   D-C3-R4：awk 全量消费（无 SIGPIPE），并把 readelf 原始头信息落日志（消除取证盲区）
 "$READELF" -h "$PROOT_BIN" \
   | awk '/Machine:.*AArch64/{f=1} {print} END{exit !f}' \
-  || die "架构断言失败：产物不是 AArch64（上方为 readelf 原始头信息）"
+  || die "PRoot 架构断言失败：产物不是 AArch64（上方为 readelf 原始头信息）"
+"$READELF" -h "$LOADER_BIN" \
+  | awk '/Machine:.*AArch64/{f=1} {print} END{exit !f}' \
+  || die "外置 loader 架构断言失败：产物不是 AArch64"
+if "$READELF" -l "$LOADER_BIN" | awk '/INTERP/{f=1} END{exit f}'; then
+  log "外置 loader 为静态 ELF（无 PT_INTERP）"
+else
+  die "外置 loader 不应依赖宿主动态解释器"
+fi
 
 # (b) C3-N 半静态断言：NEEDED 仅允许 Android 系统库；任何自建库(.so)出现即失败
 #   【ADR-C3-R2 修订】原契约要求 NEEDED=0（全静态），但 NDK r29 实测：
@@ -493,17 +521,20 @@ log "半静态断言通过：NEEDED 全为系统库：$(printf '%s' "$NEEDED_LIS
 
 # (c) D7 对齐断言：复用 check-page-align.sh 精确解析 LOAD 段 Align 字段
 if [[ -x "$SCRIPT_DIR/check-page-align.sh" ]]; then
-  READELF="$READELF" bash "$SCRIPT_DIR/check-page-align.sh" "$PROOT_BIN"
+  READELF="$READELF" bash "$SCRIPT_DIR/check-page-align.sh" "$PROOT_BIN" "$LOADER_BIN"
 else
   log "警告: check-page-align.sh 不在同级目录，跳过对齐自检（CI 侧必须补跑）"
 fi
 
 # (d) 落位：jniLibs 只认 lib*.so 命名（targetSdk>=29 唯一可执行区）
 install -m 755 "$PROOT_BIN" "$JNILIBS_DIR/libproot.so"
+install -m 755 "$LOADER_BIN" "$JNILIBS_DIR/libproot-loader.so"
+[[ -x "$JNILIBS_DIR/libproot-loader.so" ]] \
+  || die "外置 loader 落位失败/不可执行: $JNILIBS_DIR/libproot-loader.so"
 
 KEEP_BUILD="${KEEP_BUILD:-0}"
 [[ "$KEEP_BUILD" == "1" ]] || rm -rf "$BUILD_DIR"
 
-log "完成 → $JNILIBS_DIR/libproot.so"
-log "  架构: AArch64 / 半静态(自建库静态,系统库动态) / LOAD 段 Align >= 0x4000"
+log "完成 → $JNILIBS_DIR/libproot.so + $JNILIBS_DIR/libproot-loader.so"
+log "  架构: AArch64 / PRoot 外置 loader / 半静态 / LOAD 段 Align >= 0x4000"
 log "  版本: $PROOT_REF ($PROOT_COMMIT) · talloc $TALLOC_VERSION · libandroid-shmem $SHMEM_VERSION"
