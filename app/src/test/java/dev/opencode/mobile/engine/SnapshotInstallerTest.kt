@@ -233,4 +233,42 @@ class SnapshotInstallerTest {
             "bin 必须是符号链接, 而不是被写成空文件")
         assertEquals("usr/bin", java.nio.file.Files.readSymbolicLink(link.toPath()).toString())
     }
+    @Test
+    fun `beforeCommit component runs before rootfs is marked ready`() = runTest {
+        val tar = makeTarGz(mapOf("etc/os-release" to "ubuntu"))
+        installer.install(
+            openStream = { ByteArrayInputStream(tar) },
+            totalBytes = -1,
+            manifest = manifestOf(tar, "v-with-engine"),
+            beforeCommit = { stagingRoot ->
+                val binary = File(stagingRoot, "usr/local/bin/opencode")
+                binary.parentFile?.mkdirs()
+                binary.writeText("verified-v2-binary")
+                binary.setExecutable(true, false)
+            },
+        )
+
+        assertEquals("v-with-engine", installer.installedVersion())
+        assertEquals("verified-v2-binary", File(installer.rootfsDir, "usr/local/bin/opencode").readText())
+    }
+
+    @Test
+    fun `beforeCommit failure preserves previously installed rootfs`() = runTest {
+        val oldTar = makeTarGz(mapOf("marker" to "old-rootfs"))
+        install({ ByteArrayInputStream(oldTar) }, manifestOf(oldTar, "v-old"))
+
+        val newTar = makeTarGz(mapOf("marker" to "new-rootfs"))
+        assertFailsWith<IllegalStateException> {
+            installer.install(
+                openStream = { ByteArrayInputStream(newTar) },
+                totalBytes = -1,
+                manifest = manifestOf(newTar, "v-new"),
+                beforeCommit = { throw IllegalStateException("binary verification failed") },
+            )
+        }
+
+        assertEquals("v-old", installer.installedVersion())
+        assertEquals("old-rootfs", File(installer.rootfsDir, "marker").readText())
+    }
+
 }
