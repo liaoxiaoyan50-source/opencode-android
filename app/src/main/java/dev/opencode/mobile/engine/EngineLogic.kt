@@ -7,6 +7,8 @@
  */
 package dev.opencode.mobile.engine
 
+import java.io.File
+
 /** 语义化版本比较(X.Y.Z); 预发布后缀(如 -local)忽略, 非数字段按 0。返回 <0/0/>0 */
 internal fun compareSemver(a: String, b: String): Int {
     fun parts(s: String) = s.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
