@@ -1,15 +1,20 @@
 package dev.opencode.mobile.engine
 
 import kotlin.test.Test
-import kotlin.test.assertEquals\nimport kotlin.test.assertNull
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class ProotRuntimeEnvironmentTest {
     @Test
-    fun `proot loader is resolved from Android nativeLibraryDir not writable cache`() {
+    fun loaderUsesAndroidNativeLibraryDirectory() {
         val nativeLibraryDir = "/data/app/dev.opencode.mobile/lib/arm64"
         val prootTmpDir = "/data/user/0/dev.opencode.mobile/cache/proot"
 
-        val environment = prootRuntimeEnvironment(nativeLibraryDir, prootTmpDir)
+        val environment = prootRuntimeEnvironment(
+            nativeLibraryDir,
+            prootTmpDir,
+            ExecMode.DIRECT,
+        )
 
         assertEquals(
             "$nativeLibraryDir/libproot-loader.so",
@@ -17,10 +22,9 @@ class ProotRuntimeEnvironmentTest {
         )
         assertEquals(prootTmpDir, environment["PROOT_TMP_DIR"])
     }
-}
 
     @Test
-    fun `QEMU mode forces same-architecture guest ELFs through QEMU`() {
+    fun qemuModeForcesSameArchitectureGuestElfsThroughQemu() {
         val environment = prootRuntimeEnvironment(
             "/data/app/dev.opencode.mobile/lib/arm64",
             "/data/user/0/dev.opencode.mobile/cache/proot",
@@ -31,7 +35,7 @@ class ProotRuntimeEnvironmentTest {
     }
 
     @Test
-    fun `DIRECT mode does not force guest binaries through QEMU`() {
+    fun directModeDoesNotForceGuestBinariesThroughQemu() {
         val environment = prootRuntimeEnvironment(
             "/data/app/dev.opencode.mobile/lib/arm64",
             "/data/user/0/dev.opencode.mobile/cache/proot",
@@ -40,3 +44,4 @@ class ProotRuntimeEnvironmentTest {
 
         assertNull(environment["PROOT_FORCE_FOREIGN_BINARY"])
     }
+}
