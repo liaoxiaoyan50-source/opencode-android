@@ -94,7 +94,7 @@ class AppController(context: Context, val scope: CoroutineScope) {
                 if (cfg.url.isBlank()) null
                 else EngineClient(
                     baseUrl = cfg.url,                                    // P1 §3.4: 用户配置 http(s)://host[:port]
-                    username = cfg.user.ifBlank { "opencode" },           // 可选用户名, 缺省 opencode(P1 §3.4)
+                    username = "opencode",                               // V2 Basic Auth 用户名固定为 opencode
                     password = KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: "", // Keystore 密文解密, 仅内存
                     scope = scope,
                 )
