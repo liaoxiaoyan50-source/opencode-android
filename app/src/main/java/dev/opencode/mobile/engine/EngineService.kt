@@ -490,7 +490,7 @@ class EngineService : Service() {
             val traceQemu = mode == ExecMode.QEMU && qemuDiagnosticAttempted
             val proc = startEngineProcess(mode, currentPort, traceQemu)
             engineProcess = proc
-            pumpEngineLog(proc, mode, currentPort)
+            val logPump = pumpEngineLog(proc, mode, currentPort)
 
             var wasReady = false
             val version = awaitHealthy(proc)
@@ -509,7 +509,12 @@ class EngineService : Service() {
                 state.value = EngineState.Starting(mode, currentPort)
                 appendEngineNote("[${now()}] 引擎进程意外退出(exit=${runCatching { proc.exitValue() }.getOrDefault("?")}) → 守护重启")
             }
-            if (!wasReady) killQuietly(proc)
+            if (!wasReady) {
+                killQuietly(proc)
+                // Drain stdout/stderr before creating a failure report or retrying;
+                // otherwise the final QEMU -strace lines can be lost to a race.
+                runCatching { logPump.join() }
+            }
 
             // 首轮 QEMU 仍失败时，只追加一次带 -strace 的诊断重试。
             // trace 结果写入 engine.log，成功后不启用 syscall trace，避免长期性能开销。
@@ -698,7 +703,7 @@ class EngineService : Service() {
     // ── 引擎日志(L2 读尾部判定; FAILED 诊断引用; 口令永不落日志) ──
 
     /** 引擎 stdout/stderr → engine.log(追加模式, 各轮以分隔行隔开; 上限 5MB 截断保留尾部) */
-    private fun pumpEngineLog(proc: Process, mode: ExecMode, port: Int) {
+    private fun pumpEngineLog(proc: Process, mode: ExecMode, port: Int): Job =
         scope.launch(Dispatchers.IO) {
             try {
                 val log = File(filesDir, "engine.log")
