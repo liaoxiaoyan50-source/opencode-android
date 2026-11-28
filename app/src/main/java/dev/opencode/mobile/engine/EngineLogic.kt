@@ -32,10 +32,20 @@ internal const val PROOT_LOADER_FILE = "libproot-loader.so"
 internal fun prootRuntimeEnvironment(
     nativeLibraryDir: String,
     prootTmpDir: String,
-): Map<String, String> = mapOf(
-    "PROOT_LOADER" to File(nativeLibraryDir, PROOT_LOADER_FILE).absolutePath,
-    "PROOT_TMP_DIR" to File(prootTmpDir).absolutePath,
-)
+    mode: ExecMode,
+): Map<String, String> = buildMap {
+    put("PROOT_LOADER", File(nativeLibraryDir, PROOT_LOADER_FILE).absolutePath)
+    put("PROOT_TMP_DIR", File(prootTmpDir).absolutePath)
+
+    // The Android host and Ubuntu guest are both AArch64. PRoot otherwise classifies
+    // matching ELF e_machine values as host binaries and bypasses -q, even after L1
+    // selected QEMU because direct exec from the app-private rootfs was denied.
+    // Force guest ELFs through QEMU in QEMU mode so Ubuntu's glibc PT_INTERP is not
+    // handed to Android's native exec loader.
+    if (mode == ExecMode.QEMU) {
+        put("PROOT_FORCE_FOREIGN_BINARY", "1")
+    }
+}
 
 /**
  * bootSequence 决策(P0-4): 是否需要安装/重装快照。
