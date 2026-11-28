@@ -6,11 +6,11 @@
  *      控制, 状态经 state(EngineState) 广播给 Compose 层; EngineHandle{baseUrl, password,
  *      ocVersion} 是 UI 层唯一对接句柄(P1 §3.4/§5.3)。
  *   2. ExecCompat 探测(P1 §3.2 C2):
- *        L1  — 对 rootfs 内 /usr/bin/env 直接 execve 一次: 0→DIRECT; EACCES/Permission
- *              denied→QEMU; 其他异常→QEMU+诊断; 结果落盘 {filesDir}/.exec-mode, 设置页可清缓存重探测。
+ *        L1  — 对 rootfs 内 /usr/bin/env 做快速探测: 0→DIRECT; EACCES 且外置 Loader 可执行→DIRECT+PROOT_LOADER;
+ *              只有 Loader 不可用时才 QEMU; 新规则结果写入 .exec-mode-v2 并废弃旧缓存。
  *        L2  — 启动自愈: 健康检查 60s 超时且本轮从未 READY → 读 engine.log 尾部 4KB →
  *              命中特征串(P1 §3.2 四条 + P2b §6 正面 7 条; 负面样例 "can't sanitize binding"
- *              强制排除防误判) → 删 .exec-mode + 清 PROOT_TMP_DIR → 强制 QEMU 重试一次 →
+ *              强制排除防误判) → 删 .exec-mode-v2 + 清 PROOT_TMP_DIR → 强制 QEMU 重试一次 →
  *              仍失败进 FAILED 终态(诊断报告 + None 远程模式引导文案)。
  *   3. 启动参数(P1 §3.6 C6): 端口 49375..49435 探测首个空闲口; env -i 全量注入 guest 环境
  *      变量; 健康检查 GET /api/info 指数退避 300ms 起上限 2s, 总超时 60s。
@@ -84,7 +84,8 @@ data class EngineHandle(val baseUrl: String, val password: String, val ocVersion
 
 object ExecCompat {
 
-    private const val CACHE_FILE = ".exec-mode"      // P1 §3.2: 探测缓存落盘文件名(定稿)
+    private const val CACHE_FILE = ".exec-mode-v2"   // 新的 Loader-aware 探测规则; 禁止沿用旧 QEMU 缓存
+    private const val LEGACY_CACHE_FILE = ".exec-mode"
     private const val DIAG_FILE = ".exec-mode.diag"  // 最近一次 L1 判定依据(诊断报告引用)
 
     /**
@@ -92,6 +93,9 @@ object ExecCompat {
      * 探测与 proot 内行为等价的依据: SELinux 对 execve 的拦截先于 ptrace(P1 §3.2)。
      */
     fun detect(rootfs: File, nativeDir: String, filesDir: File): ExecMode {
+        // v1 缓存把 raw execve(EACCES) 直接记成 QEMU；新版本已改为优先使用
+        // nativeLibraryDir 中的外置 PRoot Loader。升级后必须废弃旧结论，不能沿用旧 QEMU。
+        runCatching { File(filesDir, LEGACY_CACHE_FILE).delete() }
         val cache = File(filesDir, CACHE_FILE)
         if (cache.exists()) {
             val cached = runCatching { ExecMode.valueOf(cache.readText().trim()) }.getOrNull()
@@ -113,7 +117,10 @@ object ExecCompat {
     }
 
     /** 清除探测缓存(L2 自愈处置第 1 步也复用本方法) */
-    fun clearCache(filesDir: File) { File(filesDir, CACHE_FILE).delete() }
+    fun clearCache(filesDir: File) {
+        File(filesDir, CACHE_FILE).delete()
+        File(filesDir, LEGACY_CACHE_FILE).delete()
+    }
 
     /** 最近一次 L1 探测诊断(FAILED 诊断报告引用) */
     fun readDiag(filesDir: File): String =
