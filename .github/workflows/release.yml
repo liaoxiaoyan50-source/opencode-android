@@ -680,6 +680,7 @@ jobs:
             apks/full/release/*.apk
             apks/lite/release/*.apk
             dist/oc-ubuntu-arm64.tar.gz
+            dist/opencode-linux-arm64.tar.gz
             dist/manifest.json
           fail_on_unmatched_files: true
           generate_release_notes: true
