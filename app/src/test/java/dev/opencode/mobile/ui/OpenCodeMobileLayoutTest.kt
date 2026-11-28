@@ -19,4 +19,16 @@ class OpenCodeMobileLayoutTest {
         assertTrue(source.contains("AndroidView("))
         assertTrue(source.contains("modifier = Modifier.fillMaxSize()"))
     }
+
+    @Test
+    fun androidHostThemeExposesSystemLightAndDarkModeToWebView() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        val dayTheme = File("src/main/res/values/themes.xml").readText()
+        val nightTheme = File("src/main/res/values-night/themes.xml").readText()
+
+        assertTrue(manifest.contains("android:theme=\"@style/Theme.OpenCode\""))
+        assertFalse(Regex("android:configChanges=\"[^\"]*uiMode").containsMatchIn(manifest))
+        assertTrue(dayTheme.contains("<item name=\"android:isLightTheme\">true</item>"))
+        assertTrue(nightTheme.contains("<item name=\"android:isLightTheme\">false</item>"))
+    }
 }
