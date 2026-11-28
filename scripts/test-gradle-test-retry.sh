@@ -26,7 +26,7 @@ cat > "${TMP}/permanent-command.sh" <<'MOCK'
 set -Eeuo pipefail
 count=0
 [[ -f "$ATTEMPT_FILE" ]] && count="$(cat "$ATTEMPT_FILE")"
-count=$((count + 1))
+printf '%s\n' "$count" > "$ATTEMPT_FILE"
 printf '%s\\n' "$count" > "$ATTEMPT_FILE"
 echo "Kotlin compilation error"
 exit 2
