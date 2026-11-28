@@ -489,7 +489,7 @@ class EngineService : Service() {
             .start()
 
     /**
-     * 轮询 V2 GET /api/info (V1 /global/health 已移除):
+     * 轮询 V2 GET /api/info (V1 /api/info 已移除):
      * V2 返回 JSON server info，其中 version 用于判断服务就绪。
      * 指数退避 300ms 起、上限 2s，总超时 60s；请求使用固定用户名 opencode 的 Basic Auth。
      */
