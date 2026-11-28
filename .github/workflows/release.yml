@@ -224,8 +224,8 @@ jobs:
           fi
 
   # PR-only Kotlin validation is independent of the large bundled snapshot.
-  # Lite compile/test covers the shared Android sources and the OpenCode V2 integration
-  # even when the full snapshot size gate blocks the release APK pipeline.
+  # This is the single PR Robolectric test runner; job_android skips duplicate tests on PRs
+  # so parallel jobs do not download the same large Android SDK jar and trigger Maven 429s.
   job_v2_compile_test:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -240,9 +240,19 @@ jobs:
           gradle-version: "8.7"
           cache-disabled: true
       - uses: android-actions/setup-android@v4
+      - name: Cache Robolectric android-all-instrumented
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-instrumented-14-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-android-all-instrumented-14-${{ runner.os }}-
+      - name: Test Maven 429 retry helper
+        run: bash scripts/test-gradle-test-retry.sh
       - name: Compile Lite variant and run JVM tests
-        run: |
-          ./gradlew :app:compileLiteDebugKotlin :app:testLiteDebugUnitTest --stacktrace
+        env:
+          TEST_LOG_FILE: unit-test.log
+        run: bash scripts/gradle-test-retry.sh ./gradlew :app:compileLiteDebugKotlin :app:testLiteDebugUnitTest --stacktrace
 
   # ② job_android: 原生两库 NDK 编译 + 双变体签名 APK
   job_android:
@@ -434,19 +444,24 @@ jobs:
           echo "full:"; ls -l app/src/full/assets/snapshot/
           echo "lite:"; ls -l app/src/lite/assets/snapshot/
 
-      # [PR10] JVM 单测门禁。此前仓库有 12 个单测但 CI 从不执行 —— 改了被测试
-      # 覆盖的逻辑(SHA 校验/路径穿越/幂等/symlink 还原/lite 续传)也能全绿合入。
-      # 置于快照注入之后, 保证两变体 assets 就绪; 失败即阻断。
+      # [PR10] JVM tests run once per workflow: PRs use job_v2_compile_test (Lite, shared code);
+      # pushes/tags use this job for both flavors. Avoid parallel duplicate Robolectric SDK downloads.
+      - name: Cache Robolectric android-all-instrumented
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-instrumented-14-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-android-all-instrumented-14-${{ runner.os }}-
+      - name: Test Maven 429 retry helper
+        if: github.event_name != 'pull_request'
+        run: bash scripts/test-gradle-test-retry.sh
       - name: "Unit tests (JVM)"
-        run: |
-          set -o pipefail
-          ./gradlew :app:testFullDebugUnitTest :app:testLiteDebugUnitTest --stacktrace 2>&1 | tee unit-test.log
-          RC=${PIPESTATUS[0]}
-          if [ "${RC}" -ne 0 ]; then
-            echo "::error::JVM 单测失败 (RC=${RC}): 见 unit-test.log"
-            exit 1
-          fi
-          echo "单测通过: testFullDebugUnitTest + testLiteDebugUnitTest"
+        if: github.event_name != 'pull_request'
+        env:
+          TEST_LOG_FILE: unit-test.log
+        run: bash scripts/gradle-test-retry.sh ./gradlew :app:testFullDebugUnitTest :app:testLiteDebugUnitTest --stacktrace
 
       - name: Restore keystore & build signed APKs (full/lite)
         env:
