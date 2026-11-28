@@ -142,7 +142,8 @@ object ExecCompat {
      * 步骤2: File.setExecutable(true)
      * 步骤3: ProcessBuilder(env, --version), 5 秒超时
      * 步骤4a: 退出码 0 → DIRECT
-     * 步骤4b: EACCES 且 nativeLibraryDir 外置 PRoot Loader 可执行 → DIRECT(由 PRoot Loader 加载 guest ELF);\n     *         仅外置 Loader 不可用时才 QEMU。原始 ProcessBuilder 探测不代表 PRoot Loader 的执行能力。
+     * 步骤4b: EACCES 且 nativeLibraryDir 外置 PRoot Loader 可执行 → DIRECT(由 PRoot Loader 加载 guest ELF);
+     *         仅外置 Loader 不可用时才 QEMU。原始 ProcessBuilder 探测不代表 PRoot Loader 的执行能力。
      * 步骤4c: 其他异常(超时/崩溃/非 0 退出) → QEMU(安全兜底) + 诊断记录
      */
     private fun runProbe(rootfs: File, hasExternalLoader: Boolean): ProbeResult {
@@ -781,7 +782,8 @@ class EngineService : Service() {
         appendLine("设备     : ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
         appendLine("PageSize : ${hostPageSize()} 字节 (宿主侧, 等效 getconf PAGESIZE)")
         appendLine("最近 L1 探测: ${ExecCompat.readDiag(filesDir).trim().lineSequence().lastOrNull().orEmpty()}")
-        appendLine(".exec-mode 缓存存在: ${File(filesDir, ".exec-mode").exists()}")
+        appendLine(".exec-mode-v2 缓存存在: ${File(filesDir, ".exec-mode-v2").exists()}")
+        appendLine("旧 .exec-mode 缓存已清除: ${!File(filesDir, ".exec-mode").exists()}")
         appendLine("ExecMode 尝试历史:")
         attemptHistory.forEach { appendLine("  · $it") }
         appendLine("──── engine.log 尾部 ${L2_LOG_TAIL_BYTES}B ────")
