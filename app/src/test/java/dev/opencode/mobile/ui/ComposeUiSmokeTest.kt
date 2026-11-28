@@ -30,4 +30,16 @@ class ComposeUiSmokeTest {
         }
         compose.onNodeWithText("hello-opencode").assertIsDisplayed()
     }
+    @Test
+    fun `diagnostic dialog exposes log tail beyond the former 600 character cutoff`() {
+        val report = "header\n" + "x".repeat(800) + "\nQEMU_STDERR_TAIL_MARKER"
+
+        compose.setContent {
+            DiagnosticReportDialog(report = report, onDismiss = {})
+        }
+
+        compose.onNodeWithText("QEMU_STDERR_TAIL_MARKER").assertExists()
+        compose.onNodeWithText("复制完整报告").assertExists()
+    }
+
 }
