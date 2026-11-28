@@ -554,8 +554,11 @@ class EngineService : Service() {
             .apply {
                 // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
                 // the only app-owned directory Android permits to exec under W^X.
-                environment().putAll(
-                    prootRuntimeEnvironment(nativeDir, prootTmpDir.absolutePath)
+                val processEnvironment = environment()
+                // Do not inherit a stale force-foreign toggle into DIRECT mode.
+                processEnvironment.remove("PROOT_FORCE_FOREIGN_BINARY")
+                processEnvironment.putAll(
+                    prootRuntimeEnvironment(nativeDir, prootTmpDir.absolutePath, mode)
                 )
             }
             .start()
