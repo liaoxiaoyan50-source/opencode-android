@@ -9,14 +9,14 @@
 
 ## 0. 一句话结论
 
-**做一个 Android 原生 App：UI 层用 Kotlin/Compose，引擎层把「Ubuntu rootfs + opencode 单文件二进制」打成快照预埋进 APK，首次启动解压到私有目录，用 proot（可选 qemu-user 降级）跑 `opencode serve` 绑定 `127.0.0.1:4096`，App UI 通过 HTTP/SSE 驱动它。** 用户装完即用，不需要 Termux、不需要在线装环境。`None` 模式下 App 不启动本地引擎，直接作为同一套 UI 连接远程服务器上的 `opencode serve`。
+**Android App 负责运行时和 WebView 容器；OpenCode V2 Server 自带官方 Web UI。** App 将 Ubuntu 24.04 ARM64 rootfs 与官方 `opencode` 二进制打包为快照，首次启动解压后由 proot 启动 `opencode serve`，WebView 访问本机回环地址根路径，直接显示官方 V2 页面。端口动态探测 `49375..49435`，避开手机上已有的 `4096` 服务。`None` 远程模式复用同一 WebView，直接连接用户配置的 OpenCode V2 Server。
 
 ### 可行性依据（均已验证，非假设）
 
 | # | 事实 | 来源/依据 |
 |---|------|-----------|
-| 1 | OpenCode（anomalyco/opencode，原 sst/opencode）是 Bun 编译的**单文件二进制**，`linux-arm64` 版在 proot Ubuntu 中正常运行 | 官方安装脚本 `curl -fsSL https://opencode.ai/install`；社区用户已在 Android proot Ubuntu 日用 5 周+（opencode 1.18.34） |
-| 2 | `opencode serve` 提供无头 HTTP API：`/global/health`、`/doc`(OpenAPI 3.1)、`/session`、`/session/:id/message`、`/prompt_async`、SSE `/event`、HTTP Basic Auth（`OPENCODE_SERVER_PASSWORD`） | 官方文档 opencode.ai/docs/server |
+| 1 | OpenCode（anomalyco/opencode）提供官方 V2 Server + Web UI，`linux-arm64` 版在 proot Ubuntu 中运行 | 官方安装脚本 `curl -fsSL https://opencode.ai/install`；社区用户已在 Android proot Ubuntu 日用 5 周+（opencode 1.18.34） |
+| 2 | OpenCode V2 `opencode serve` 同时提供 Web UI 与 V2 API：`/api/info`、`/api/event`、HTTP Basic Auth（`OPENCODE_PASSWORD`；兼容 `OPENCODE_SERVER_PASSWORD`） | 官方文档 opencode.ai/docs/server |
 | 3 | 官方二进制是 glibc 链接，**无法**在 Termux(bionic) 直接跑（launcher 误判 arch，issue #21043 未修） | GitHub issue + 社区实测 → proot Ubuntu 是唯一成熟本地路径 |
 | 4 | targetSdk ≥ 29 后，App **不能执行私有目录里的文件**（SELinux W^X），只有 `nativeLibraryDir`（jniLibs 解压目录）可执行 | Android 10 行为变更官方文档 |
 | 5 | Android 12+ 幻影进程杀手会杀后台子进程（>32 个或高 CPU），可用 adb 解除，Android 14+ 有开发者选项开关 | AOSP + Termux 文档 |
@@ -31,7 +31,7 @@
 | **None** | 远程 Ubuntu 服务器（用户自己的 VPS/家用机） | 不需要 | 手机性能弱、代码在服务器上、想要 24h 在线 agent | 远程已装 `opencode serve`；可选 Tailscale/SSH 隧道 |
 | **Ubuntu** | 手机本地 proot 容器 | **预打包进 APK（full 变体）或首启下载（lite 变体）** | 离线可用、代码在手机/网盘、零服务器成本 | 设备 ≥ 6GB RAM（建议）、arm64 |
 
-两种模式**共用同一套 UI 与同一套 REST/SSE 客户端**，唯一区别是 baseUrl 指向 `http://127.0.0.1:{port}` 还是远程地址。引擎切换 = 换一个 baseUrl + 是否启动前台服务。
+两种模式**共用官方 OpenCode V2 Web UI**，由当前 Server 根路径提供页面；唯一区别是 baseUrl 指向本机 `127.0.0.1:{port}` 还是远程地址。Android 原生层保留运行时控制、设置与终端入口，不再自行实现一套 V1 会话 API。
 
 ---
 
