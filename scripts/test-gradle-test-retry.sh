@@ -23,6 +23,11 @@ MOCK
 
 cat > "${TMP}/permanent-command.sh" <<'MOCK'
 #!/usr/bin/env bash
+set -Eeuo pipefail
+count=0
+[[ -f "$ATTEMPT_FILE" ]] && count="$(cat "$ATTEMPT_FILE")"
+count=$((count + 1))
+printf '%s\\n' "$count" > "$ATTEMPT_FILE"
 echo "Kotlin compilation error"
 exit 2
 MOCK
@@ -47,7 +52,7 @@ ATTEMPT_FILE="${TMP}/permanent-count" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     echo "FAIL: non-transient failure unexpectedly passed" >&2
     exit 1
   }
-[[ ! -f "${TMP}/permanent-count" ]] || { echo "FAIL: non-429 failure was retried" >&2; exit 1; }
+[[ "$(cat "${TMP}/permanent-count")" == "1" ]] || { echo "FAIL: non-429 failure was retried" >&2; exit 1; }
 
 ATTEMPT_FILE="${TMP}/always-429-count" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
   TEST_LOG_FILE="${TMP}/always-429.log" bash "$RETRY" bash "${TMP}/always-429.sh" && {
