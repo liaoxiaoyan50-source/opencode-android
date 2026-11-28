@@ -10,6 +10,9 @@
 package dev.opencode.mobile.ui
 
 import android.os.Bundle
+import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureImmersiveStatusBar(window)
 
         // P3 §7.1 注入点①: startEngine 前设置 authJsonProvider(onCreate 早于下方 start 调用);
         // 回调返回 Keystore 解密的 auth.json 文本, 引擎层写 oc-auth(P1 §3.5 唯一写入者原则)
@@ -151,4 +155,20 @@ internal fun OpenCodeTheme(content: @Composable () -> Unit) {
         },
         content = content,
     )
+}
+
+/** Hide the status bar for an edge-to-edge official Web UI; keep navigation bar available. */
+internal fun configureImmersiveStatusBar(window: Window) {
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        window.insetsController?.let { controller ->
+            controller.hide(WindowInsets.Type.statusBars())
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        )
+    }
 }
