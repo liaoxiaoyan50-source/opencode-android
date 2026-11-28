@@ -3,7 +3,7 @@ package dev.opencode.mobile.ui
 import android.content.Intent
 import android.net.Uri
 import android.view.ViewGroup
-import android.webkit.HttpAuthHandler
+import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,16 +31,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.opencode.mobile.engine.EngineState
 import dev.opencode.mobile.engine.OpenCodeV2
 
 /**
- * Hosts the official V2 web client served by the same OpenCode server process.
- * Credentials are supplied only in WebView's HTTP Basic Auth challenge callback;
- * they are never placed in the URL, JavaScript, or a request log.
+ * Hosts the upstream V2 web client served by the same OpenCode server process.
+ *
+ * V2 browser auth must use the official pairing flow:
+ * 1. POST /api/pair with HTTP Basic Auth via EngineClient.
+ * 2. Open /auth/connect/{code} in WebView.
+ * 3. The server exchanges the one-time code for its browser session cookie and
+ *    redirects to the official web application.
+ *
+ * The Basic Auth password is never placed in a URL or passed into WebView.
  */
 @Composable
 internal fun OfficialWebScreen(
@@ -48,7 +54,6 @@ internal fun OfficialWebScreen(
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit,
 ) {
-    val context = LocalContext.current
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
     BackHandler(enabled = activeWebView?.canGoBack() == true) {
@@ -81,7 +86,7 @@ internal fun OfficialWebScreen(
                     },
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                if (engineState is EngineState.Installing) {
+                if (engineState is EngineState.Installing || engineState is EngineState.Starting) {
                     CircularProgressIndicator(Modifier.padding(top = 16.dp))
                 }
                 Button(
@@ -90,14 +95,47 @@ internal fun OfficialWebScreen(
                 ) { Text("打开设置") }
             }
         } else {
-            val baseUrl = client.baseUrl.trimEnd('/')
+            val activeClient = client
+            val baseUrl = activeClient.baseUrl.trimEnd('/')
             val origin = Uri.parse(baseUrl)
-            val pageUrl = OpenCodeV2.webUrl(baseUrl)
-            val password = client.password
+            val passwordIdentity = activeClient.password
 
-            key(baseUrl, password) {
+            key(baseUrl, passwordIdentity) {
+                var pairingUrl by remember { mutableStateOf<String?>(null) }
                 var loading by remember { mutableStateOf(true) }
                 var pageError by remember { mutableStateOf<String?>(null) }
+                var pairingAttempt by remember { mutableStateOf(0) }
+
+                LaunchedEffect(baseUrl, passwordIdentity, pairingAttempt) {
+                    pairingUrl = null
+                    loading = true
+                    pageError = null
+                    when (val result = activeClient.createPairingCode()) {
+                        is ApiResult.Ok -> {
+                            val code = result.value.optText("code")
+                            if (code.isNullOrBlank()) {
+                                loading = false
+                                pageError = "V2 配对接口响应缺少 code"
+                            } else {
+                                pairingUrl = runCatching {
+                                    OpenCodeV2.pairUrl(baseUrl, code)
+                                }.getOrElse {
+                                    loading = false
+                                    pageError = "V2 配对码格式无效"
+                                    null
+                                }
+                            }
+                        }
+                        is ApiResult.Err -> {
+                            loading = false
+                            pageError = "生成 Web 配对码失败：HTTP ${result.code} ${result.message.take(100)}"
+                        }
+                        is ApiResult.Network -> {
+                            loading = false
+                            pageError = "无法连接 OpenCode 服务：${result.message.take(100)}"
+                        }
+                    }
+                }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     AndroidView(
@@ -114,22 +152,10 @@ internal fun OfficialWebScreen(
                                 settings.allowContentAccess = false
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.javaScriptCanOpenWindowsAutomatically = false
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                                 webChromeClient = WebChromeClient()
                                 webViewClient = object : WebViewClient() {
-                                    override fun onReceivedHttpAuthRequest(
-                                        view: WebView,
-                                        handler: HttpAuthHandler,
-                                        host: String,
-                                        realm: String?,
-                                    ) {
-                                        if (host.equals(origin.host, ignoreCase = true)) {
-                                            // V2 fixes the Basic Auth username to "opencode".
-                                            handler.proceed("opencode", password)
-                                        } else {
-                                            handler.cancel()
-                                        }
-                                    }
-
                                     override fun onPageStarted(
                                         view: WebView,
                                         url: String?,
@@ -140,6 +166,7 @@ internal fun OfficialWebScreen(
                                     }
 
                                     override fun onPageFinished(view: WebView, url: String?) {
+                                        CookieManager.getInstance().flush()
                                         loading = false
                                     }
 
@@ -181,16 +208,19 @@ internal fun OfficialWebScreen(
                                     }
                                 }
                                 activeWebView = this
-                                loadUrl(pageUrl)
                             }
                         },
                         update = { webView ->
                             activeWebView = webView
-                            if (webView.url.isNullOrBlank()) webView.loadUrl(pageUrl)
+                            val target = pairingUrl
+                            if (target != null && webView.tag != target) {
+                                webView.tag = target
+                                webView.loadUrl(target)
+                            }
                         },
                     )
 
-                    if (loading) {
+                    if (loading && pageError == null) {
                         CircularProgressIndicator(
                             modifier = Modifier.align(Alignment.TopCenter).padding(12.dp)
                         )
@@ -200,15 +230,11 @@ internal fun OfficialWebScreen(
                             modifier = Modifier.align(Alignment.Center).padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("官方 V2 Web UI 加载失败：$message")
+                            Text("官方 V2 Web UI 连接失败：$message")
                             Button(
                                 modifier = Modifier.padding(top = 12.dp),
-                                onClick = {
-                                    pageError = null
-                                    loading = true
-                                    activeWebView?.reload()
-                                },
-                            ) { Text("重新加载") }
+                                onClick = { pairingAttempt++ },
+                            ) { Text("重新配对并加载") }
                         }
                     }
                 }
