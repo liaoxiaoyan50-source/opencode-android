@@ -9,7 +9,19 @@ plugins {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        // Match Robolectric's CI guidance: fetch its large Android SDK jars from Google's
+        // Maven Central mirror first, then fall back to Maven Central if the mirror is not synced yet.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+            name = "MavenCentralGoogleMirror"
+            content {
+                includeModule("org.robolectric", "android-all")
+                includeModule("org.robolectric", "android-all-instrumented")
+            }
+        }
+        google()
+        mavenCentral()
+    }
 }
 rootProject.name = "OpenCodeMobile"
 include(":app")
