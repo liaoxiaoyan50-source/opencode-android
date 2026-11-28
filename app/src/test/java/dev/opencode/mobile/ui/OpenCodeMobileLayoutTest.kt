@@ -21,14 +21,18 @@ class OpenCodeMobileLayoutTest {
     }
 
     @Test
-    fun androidHostThemeExposesSystemLightAndDarkModeToWebView() {
+    fun androidHostThemeExposesSystemLightAndDarkModeToWebViewWithoutBreakingMinSdk26() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val dayTheme = File("src/main/res/values/themes.xml").readText()
         val nightTheme = File("src/main/res/values-night/themes.xml").readText()
+        val dayV29Theme = File("src/main/res/values-v29/themes.xml").readText()
+        val nightV29Theme = File("src/main/res/values-night-v29/themes.xml").readText()
 
         assertTrue(manifest.contains("android:theme=\"@style/Theme.OpenCode\""))
         assertFalse(Regex("android:configChanges=\"[^\"]*uiMode").containsMatchIn(manifest))
-        assertTrue(dayTheme.contains("<item name=\"android:isLightTheme\">true</item>"))
-        assertTrue(nightTheme.contains("<item name=\"android:isLightTheme\">false</item>"))
+        assertFalse(dayTheme.contains("android:isLightTheme"), "API 29 attribute must not be referenced in base resources")
+        assertFalse(nightTheme.contains("android:isLightTheme"), "API 29 attribute must not be referenced in base resources")
+        assertTrue(dayV29Theme.contains("<item name=\"android:isLightTheme\">true</item>"))
+        assertTrue(nightV29Theme.contains("<item name=\"android:isLightTheme\">false</item>"))
     }
 }
