@@ -247,8 +247,8 @@ class EngineService : Service() {
     private val workspace: File get() = File(getExternalFilesDir(null), "workspace") // P1 §3.5: 外部私有工作区
     private val nativeDir: String get() = applicationInfo.nativeLibraryDir  // P1 §3.5: 唯一可执行区
     private val authDir: File get() = File(filesDir, "oc-auth")          // P1 §3.5: 配置注入目录
-    // P2b §5-3: proot loader 内嵌, 运行期提取到 PROOT_TMP_DIR。落点取 cache 的 proot 子目录
-    // 而非 cache 根(防 L2 清缓存误删 lite 变体下载产物; 语义同「app cache」, 偏差已列 P3 §10 请终裁)
+    // PRoot 普通临时文件目录。可执行 loader 单独随 APK 放在 nativeLibraryDir，
+    // 不得释放到这里（Android untrusted_app 的 W^X 策略禁止从 app-writable cache exec）。
     private val prootTmpDir: File get() = File(cacheDir, "proot")
 
     // ── Service 入口 ─────────────────────────────────────────────
@@ -547,7 +547,7 @@ class EngineService : Service() {
 
     // ── 引擎进程与健康检查 ───────────────────────────────────────
 
-    /** 拉起 proot 子进程; PROOT_TMP_DIR 为宿主侧环境变量(P2b §5-3), 不进 guest */
+    /** 拉起 proot 子进程; PROOT_LOADER 与 PROOT_TMP_DIR 都是宿主侧环境变量，不进 guest */
     private fun startEngineProcess(mode: ExecMode, port: Int): Process =
         ProcessBuilder(buildProotCommand(mode, port))
             .redirectErrorStream(true)
@@ -878,7 +878,7 @@ class EngineService : Service() {
     private fun randomToken(len: Int): String =
         SecureRandom().let { r -> CharArray(len) { HEX[r.nextInt(16)] } }.concatToString()
 
-    /** 清 PROOT_TMP_DIR(P2b §5-3: 破除 loader 提取残留导致的异常态), L2 自愈处置 1b */
+    /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
         runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
     }
