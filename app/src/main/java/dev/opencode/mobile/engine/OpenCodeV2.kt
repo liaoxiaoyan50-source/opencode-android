@@ -19,6 +19,12 @@ internal object OpenCodeV2 {
 
     fun webUrl(baseUrl: String): String = baseUrl.trimEnd('/') + "/"
 
+    /** One-time pairing code is exchanged by the server for its browser session cookie. */
+    fun pairUrl(baseUrl: String, code: String): String {
+        require(code.matches(Regex("""[A-Za-z0-9_-]+"""))) { "Invalid OpenCode pairing code" }
+        return baseUrl.trimEnd('/') + "/auth/connect/" + code
+    }
+
     /** Returns null for HTML fallback pages, malformed JSON, or a missing version. */
     fun parseVersion(body: String): String? = runCatching {
         JSONObject(body).optString("version").takeIf { it.matches(Regex("""\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?""")) }
