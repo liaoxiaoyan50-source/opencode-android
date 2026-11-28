@@ -12,6 +12,17 @@ class OpenCodeV2Test {
     }
 
     @Test
+    fun webUrlOpensServerHostedOfficialFrontend() {
+        assertEquals("http://127.0.0.1:49375/", OpenCodeV2.webUrl("http://127.0.0.1:49375"))
+    }
+
+    @Test
+    fun localServerPortAvoidsExistingOpenCodeDefault() {
+        assertEquals(49375, OpenCodeV2.PORT_RANGE_START)
+        assertEquals(49435, OpenCodeV2.PORT_RANGE_END)
+    }
+
+    @Test
     fun readsVersionFromV2InfoResponse() {
         assertEquals("2.4.2", OpenCodeV2.parseVersion("""{"version":"2.4.2","latest":"2.4.2"}"""))
     }
