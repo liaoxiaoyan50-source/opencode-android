@@ -34,7 +34,7 @@
 | tmux（+libevent） | ~1.6MB | ~0.7MB | |
 | curl（+libcurl4） | ~2.4MB | ~1MB | |
 | jq（+libjq+libonig） | ~1.6MB | ~0.6MB | |
-| wget | ~1.1MB | ~0.5MB | |
+| wget | 已裁除（V2.4.2） | 已裁除 | §1.3 步骤 2；由 curl 覆盖 |
 | unzip + zip | ~1.0MB | ~0.5MB | unzip 为 agent 常用解包；opencode 本体已改用 tar.gz 直链，不再依赖 |
 | ca-certificates | ~0.6MB | ~0.3MB | TLS 信任锚，**不可裁** |
 | less | ~0.4MB | ~0.2MB | |
@@ -60,7 +60,13 @@
 
 裁剪动作 = 改 `build-snapshot.sh` 的 `PKGS` / tar 参数 → **必须同步更新 P2a §1.2 表格与回传主理人**，不允许脚本单方面悄悄改。
 
-### 1.4 V2.4.2 首轮实测基线\n\n- 2026-11-28 GitHub Actions run #88 中，官方 ARM64 V2.4.2 二进制安装与 `opencode --version` 冒烟成功，输出 `opencode v2.4.2`。\n- 首轮完整 rootfs tar.gz 为 193,619,557 字节，超过 160 MiB 门禁 25,847,397 字节；该值作为未执行裁剪时的可复现基线。\n- 本轮按 §1.3 第 1 步从归档中排除 `/usr/share/doc`、`/usr/share/man`、`/usr/share/info`，随后必须重新构建实测；如仍超限，继续按 §1.3 的既定顺序，不能提高门禁或未经验证改用 musl。\n\n### 1.5 门禁口径（定稿）
+### 1.4 V2.4.2 实测裁剪记录
+
+- 首轮未裁剪：193,619,557 字节。
+- §1.3 步骤 1（排除 doc/man/info）后：191,738,797 字节，实测节省 1,880,760 字节。
+- §1.3 步骤 2：从 PKGS 移除 wget（curl 已覆盖）；下一轮构建将记录实际节省量。
+
+### 1.5 V2.4.2 首轮实测基线\n\n- 2026-11-28 GitHub Actions run #88 中，官方 ARM64 V2.4.2 二进制安装与 `opencode --version` 冒烟成功，输出 `opencode v2.4.2`。\n- 首轮完整 rootfs tar.gz 为 193,619,557 字节，超过 160 MiB 门禁 25,847,397 字节；该值作为未执行裁剪时的可复现基线。\n- 本轮按 §1.3 第 1 步从归档中排除 `/usr/share/doc`、`/usr/share/man`、`/usr/share/info`，随后必须重新构建实测；如仍超限，继续按 §1.3 的既定顺序，不能提高门禁或未经验证改用 musl。\n\n### 1.6 门禁口径（定稿）
 
 - **160MB ≡ 160 MiB ≡ 167772160 字节**；实际字节数**严格大于**门禁即 fail（等于放行）。
 - 脚本内判断：`SIZE > 160*1024*1024`（`build-snapshot.sh` §[6/6]）；CI 侧独立复核同口径（§3.1）。
