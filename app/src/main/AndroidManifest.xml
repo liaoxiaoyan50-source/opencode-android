@@ -25,6 +25,7 @@
     <application
         android:allowBackup="false"
         android:label="OpenCode"
+        android:theme="@style/Theme.OpenCode"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:extractNativeLibs="true"
@@ -33,7 +34,7 @@
         <activity
             android:name="dev.opencode.mobile.ui.MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
