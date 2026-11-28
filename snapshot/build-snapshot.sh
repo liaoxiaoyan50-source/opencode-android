@@ -25,7 +25,7 @@ set -Eeuo pipefail
 
 # ───────────────────────── [A] 版本锁定（唯一事实来源） ─────────────────────────
 # 与 code/release.yml env.OC_VERSION 同一口径；升级 opencode 时两处必须同步修改。
-OC_VERSION="${1:-${OC_VERSION:-1.18.34}}"
+OC_VERSION="${1:-${OC_VERSION:-2.4.2}}"
 
 # ubuntu-base 小版本：cdimage 直链防漂移（README 附录 B）。升级时同步更新 P2a 预算表。
 # [2026-10-07 修复] 24.04.2 直链已被 cdimage 移除（404，CI run#3 即此因）：静态单点常量对「必然
@@ -45,7 +45,7 @@ UBUNTU_BASE_VER="${UBUNTU_BASE_VER:-}"   # 空=走候选探测；非空=硬钉�
 OPENCODE_ASSET="opencode-linux-arm64.tar.gz"
 # [G-7] opencode 资产 sha256(v${OC_VERSION} 实测)。升级 OC_VERSION 必须同步更新本值
 # (与 qemu/proot 的第三方 sha256 同口径: 缺省为空则脚本侧拦截, 见下方校验)。
-OPENCODE_SHA256="${OPENCODE_SHA256:-bbdb3f00c2c51e42e315525233151309724226a8776da8e9145e3b0fa3d5310f}"
+OPENCODE_SHA256="${OPENCODE_SHA256:-bf8d18dde87224629341ff398e76c7c17216b9b406affc728b6c1a5c136abf93}"
 OPENCODE_RELEASE_URL="https://github.com/anomalyco/opencode/releases/download/v${OC_VERSION}/${OPENCODE_ASSET}"
 OPENCODE_RELEASES_PAGE="https://github.com/anomalyco/opencode/releases"
 
@@ -251,7 +251,7 @@ mkdir -p "${ROOTFS}/root/.config/opencode"
 cat > "${ROOTFS}/root/.config/opencode/opencode.json" <<'EOF'
 {
   "theme": "system",
-  "autoupdate": false,
+  "update": "disable",
   "share": "disabled"
 }
 EOF
