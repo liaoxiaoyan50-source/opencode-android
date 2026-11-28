@@ -165,6 +165,7 @@ internal fun OfficialWebScreen(
 
                                     override fun onPageFinished(view: WebView, url: String?) {
                                         CookieManager.getInstance().flush()
+                                        view.applyOpenCodeMobileLayout()
                                         loading = false
                                     }
 
