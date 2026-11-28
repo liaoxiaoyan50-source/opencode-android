@@ -19,6 +19,23 @@ internal fun compareSemver(a: String, b: String): Int {
 }
 
 /**
+ * Host-side paths required by the Android PRoot launcher.
+ *
+ * Android W^X does not allow executing a loader extracted into app-writable cache.
+ * Ship the external PRoot loader as a jniLibs asset so PackageManager extracts it
+ * into nativeLibraryDir, the app's executable native-library directory.
+ */
+internal const val PROOT_LOADER_FILE = "libproot-loader.so"
+
+internal fun prootRuntimeEnvironment(
+    nativeLibraryDir: String,
+    prootTmpDir: String,
+): Map<String, String> = mapOf(
+    "PROOT_LOADER" to File(nativeLibraryDir, PROOT_LOADER_FILE).absolutePath,
+    "PROOT_TMP_DIR" to File(prootTmpDir).absolutePath,
+)
+
+/**
  * bootSequence 决策(P0-4): 是否需要安装/重装快照。
  * 未安装(installed==null) 或 bundled 的 snapshotVersion 与已装不同 → 需要。
  * 从 EngineService.bootSequenceInner 抽出以便纯 JVM 单测。
