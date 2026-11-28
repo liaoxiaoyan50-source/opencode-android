@@ -98,7 +98,9 @@ object ExecCompat {
             if (cached != null) return cached
             cache.delete() // 缓存内容非法 → 视为无缓存
         }
-        val r = runProbe(rootfs)
+        val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
+        val hasExternalLoader = externalLoader.isFile && externalLoader.canExecute()
+        val r = runProbe(rootfs, hasExternalLoader)
         writeDiag(filesDir, r.diagnostic)
         runCatching { cache.writeText(r.mode.name) } // 落盘失败不阻断启动
         return r.mode
@@ -133,10 +135,10 @@ object ExecCompat {
      * 步骤2: File.setExecutable(true)
      * 步骤3: ProcessBuilder(env, --version), 5 秒超时
      * 步骤4a: 退出码 0 → DIRECT
-     * 步骤4b: 异常链含 EACCES / "Permission denied" → QEMU(SELinux execute 拦截)
+     * 步骤4b: EACCES 且 nativeLibraryDir 外置 PRoot Loader 可执行 → DIRECT(由 PRoot Loader 加载 guest ELF);\n     *         仅外置 Loader 不可用时才 QEMU。原始 ProcessBuilder 探测不代表 PRoot Loader 的执行能力。
      * 步骤4c: 其他异常(超时/崩溃/非 0 退出) → QEMU(安全兜底) + 诊断记录
      */
-    private fun runProbe(rootfs: File): ProbeResult {
+    private fun runProbe(rootfs: File, hasExternalLoader: Boolean): ProbeResult {
         // 步骤 1
         val env = File(rootfs, "usr/bin/env")
         if (!env.exists()) {
@@ -155,9 +157,18 @@ object ExecCompat {
                 .redirectErrorStream(true).start()
         } catch (e: Exception) {
             return if (isPermissionDenied(e)) {
-                // 步骤 4b
-                ProbeResult(ExecMode.QEMU,
-                    "L1 步骤4b: exec 被拒(${e.message}) → QEMU(EACCES/SELinux execute 拦截)")
+                // raw ProcessBuilder exec 与 PRoot 内部执行不是同一条路径。
+                // PRoot 从 nativeLibraryDir 启动外置 Loader，再由 Loader 映射 rootfs ELF；
+                // 因此 raw exec 的 EACCES 不应在 Loader 可用时强制进入同架构 QEMU。
+                val mode = execModeAfterPermissionDenied(hasExternalLoader)
+                ProbeResult(
+                    mode,
+                    if (hasExternalLoader) {
+                        "L1 步骤4b: raw exec 被 SELinux 拒绝；外置 PRoot Loader 可执行，使用 DIRECT + PROOT_LOADER"
+                    } else {
+                        "L1 步骤4b: exec 被拒(${e.message}) 且外置 PRoot Loader 不可用 → QEMU 兜底"
+                    },
+                )
             } else {
                 // 步骤 4c
                 ProbeResult(ExecMode.QEMU,
