@@ -140,6 +140,11 @@ internal fun OfficialWebScreen(
                                 settings.allowContentAccess = false
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.javaScriptCanOpenWindowsAutomatically = false
+                                // Keep upstream responsive layout at device width; disable user zoom.
+                                settings.setSupportZoom(false)
+                                settings.builtInZoomControls = false
+                                settings.displayZoomControls = false
+                                settings.textZoom = 100
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                                 webChromeClient = WebChromeClient()
