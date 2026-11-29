@@ -18,7 +18,8 @@ internal object OpenCodeBinaryInstaller {
         rootfs: File,
         openStream: () -> InputStream,
         expectedSha256: String,
-    ) {
+        retainPrevious: Boolean = false,
+    ): File? {
         require(expectedSha256.matches(Regex("""[0-9a-fA-F]{64}"""))) {
             "OpenCode binary archive SHA-256 is missing or malformed"
         }
@@ -32,7 +33,14 @@ internal object OpenCodeBinaryInstaller {
 
         val target = File(rootfs, "usr/local/bin/opencode")
         val temporary = File(target.parentFile, "opencode.installing")
+        val previous = File(target.parentFile, "opencode.previous")
         target.parentFile?.mkdirs()
+        require(!retainPrevious || target.isFile) {
+            "Cannot update OpenCode without an existing executable to roll back to"
+        }
+        if (previous.exists() && !previous.delete()) {
+            throw IllegalStateException("Unable to clear stale OpenCode binary backup")
+        }
         temporary.delete()
 
         var found = false
@@ -76,15 +84,61 @@ internal object OpenCodeBinaryInstaller {
                 }.getOrDefault(false)
             if (!executable) throw IllegalStateException("Unable to mark OpenCode binary executable")
 
-            if (target.exists() && !target.delete()) {
-                throw IllegalStateException("Unable to replace existing OpenCode binary")
+            if (target.exists() && !target.isFile) {
+                throw IllegalStateException("Existing OpenCode binary target is not a regular file")
             }
-            if (!temporary.renameTo(target)) {
-                throw IllegalStateException("Unable to place OpenCode binary at ${target.absolutePath}")
+            var previousMoved = false
+            var newBinaryPlaced = false
+            try {
+                if (target.exists()) {
+                    if (!target.renameTo(previous)) {
+                        throw IllegalStateException("Unable to stage previous OpenCode binary for rollback")
+                    }
+                    previousMoved = true
+                }
+                if (!temporary.renameTo(target)) {
+                    throw IllegalStateException("Unable to place OpenCode binary at ${target.absolutePath}")
+                }
+                newBinaryPlaced = true
+                if (!target.isFile || !target.canExecute()) {
+                    throw IllegalStateException("Installed OpenCode binary is not executable")
+                }
+                if (previousMoved && !retainPrevious) runCatching { previous.delete() }
+                return if (previousMoved && retainPrevious) previous else null
+            } catch (error: Throwable) {
+                temporary.delete()
+                if (newBinaryPlaced) target.delete()
+                if (previousMoved && previous.exists() && !previous.renameTo(target)) {
+                    error.addSuppressed(
+                        IllegalStateException("Rollback failed; previous binary remains at ${previous.absolutePath}")
+                    )
+                }
+                throw error
             }
         } catch (error: Throwable) {
             temporary.delete()
             throw error
+        }
+    }
+
+    /** Commit the new version only after its server passes the /api/info health check. */
+    fun commitPrevious(previous: File?) {
+        if (previous != null && previous.exists() && !previous.delete()) {
+            throw IllegalStateException("Unable to remove committed OpenCode binary backup")
+        }
+    }
+
+    /** Restore the previous binary after the newly installed CLI fails health validation. */
+    fun rollbackPrevious(rootfs: File, previous: File) {
+        val target = File(rootfs, "usr/local/bin/opencode")
+        val expectedBackup = File(target.parentFile, "opencode.previous").canonicalFile
+        require(previous.canonicalFile == expectedBackup) { "Unexpected OpenCode binary backup path" }
+        require(previous.isFile) { "OpenCode rollback binary is missing" }
+        if (target.exists() && !target.delete()) {
+            throw IllegalStateException("Unable to remove failed OpenCode binary before rollback")
+        }
+        if (!previous.renameTo(target)) {
+            throw IllegalStateException("Unable to restore previous OpenCode binary")
         }
     }
 

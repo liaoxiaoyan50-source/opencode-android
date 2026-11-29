@@ -45,6 +45,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -255,6 +257,9 @@ class EngineService : Service() {
     // ——— 核心字段 ———
     private var engineProcess: Process? = null      // proot 子进程句柄
     private var engineJob: Job? = null              // 守护协程(bootSequence → superviseEngine)
+    private var updateJob: Job? = null
+    private var updateInProgress = false
+    private var pendingUpdateBackup: File? = null
     private var currentPort = 0                     // 本轮端口(49375..49435 内探测)
     private var currentMode = ExecMode.DIRECT       // 当前生效的执行模式(诊断引用)
     private var enginePassword = ""                 // 本轮 Basic Auth 口令(随机, 仅内存)
@@ -283,6 +288,7 @@ class EngineService : Service() {
         when (intent?.action) {
             ACTION_START -> startForegroundAndEngine()
             ACTION_STOP   -> stopEngine("用户停止")
+            ACTION_UPDATE_ENGINE -> updateOpenCode(intent)
             // START_STICKY 被系统回收重建时 intent 为 null: 必须先 startForeground
             // (否则 ~5s 内 ForegroundServiceDidNotStartInTimeException 崩溃),
             // 并自动拉起引擎(快照已就绪则秒级进 Starting, 兼顾 M1-3 恢复语义)
@@ -292,6 +298,11 @@ class EngineService : Service() {
     }
 
     override fun onDestroy() {
+        // 若系统在新版本健康验证完成前杀掉服务，优先恢复备份二进制。
+        pendingUpdateBackup?.let { backup ->
+            runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
+        }
+        pendingUpdateBackup = null
         // 先杀引擎进程再取消协程: superviseEngine 的 proc.waitFor() 依赖进程退出解除阻塞
         killQuietly(engineProcess)
         engineProcess = null
@@ -303,6 +314,7 @@ class EngineService : Service() {
     // ── 启动编排 ─────────────────────────────────────────────────
 
     private fun startForegroundAndEngine() {
+        if (updateInProgress) return
         startAsForeground()
         if (engineJob?.isActive == true) return // 防重复启动(服务重建/重复点击)
         engineJob = scope.launch { bootSequence() }
@@ -885,6 +897,10 @@ class EngineService : Service() {
     // ── 停止/前台/保活/工具函数 ──────────────────────────────────
 
     private fun stopEngine(reason: String) {
+        if (updateInProgress) {
+            appendEngineNote("[${now()}] [stop] 忽略停止请求：OpenCode CLI 更新中")
+            return
+        }
         appendEngineNote("[${now()}] [stop] $reason")
         killQuietly(engineProcess)
         engineProcess = null
@@ -895,6 +911,116 @@ class EngineService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
 
+    /**
+     * Replace the standalone CLI while retaining the previous executable until the new server
+     * passes the same authenticated /api/info health check used by normal startup.
+     */
+    private fun updateOpenCode(intent: Intent?) {
+        if (updateJob?.isActive == true) return
+        val release = runCatching {
+            OpenCodeRelease(
+                version = intent?.getStringExtra(EXTRA_UPDATE_VERSION).orEmpty(),
+                downloadUrl = intent?.getStringExtra(EXTRA_UPDATE_URL).orEmpty(),
+                sha256 = intent?.getStringExtra(EXTRA_UPDATE_SHA256).orEmpty(),
+                size = intent?.getLongExtra(EXTRA_UPDATE_SIZE, -1L) ?: -1L,
+            ).also(OpenCodeReleaseCatalog::validate)
+        }.getOrElse {
+            EngineBus.updateState.value = OpenCodeUpdateState.Failed(it.message ?: "更新版本信息无效")
+            return
+        }
+        if (state.value !is EngineState.Ready || engineJob?.isActive != true) {
+            EngineBus.updateState.value = OpenCodeUpdateState.Failed("请先启动并连接 Ubuntu 本地引擎，再执行 CLI 更新")
+            return
+        }
+
+        updateInProgress = true
+        startAsForeground()
+        updateJob = scope.launch {
+            val wasRunning = engineJob?.isActive == true
+            var archive: File? = null
+            var backup: File? = null
+            try {
+                appendEngineNote("[${now()}] [update] 开始更新 OpenCode CLI: ${release.version}")
+                killQuietly(engineProcess)
+                engineProcess = null
+                engineJob?.cancel()
+                engineJob = null
+                releaseWakeLock()
+                state.value = EngineState.Stopped
+
+                val updater = OpenCodeReleaseUpdater()
+                archive = updater.download(release, cacheDir) { readBytes, totalBytes ->
+                    EngineBus.updateState.value = OpenCodeUpdateState.Downloading(readBytes, totalBytes)
+                }
+                EngineBus.updateState.value = OpenCodeUpdateState.Installing
+                backup = OpenCodeBinaryInstaller.install(
+                    rootfs = rootfs,
+                    openStream = { archive.inputStream() },
+                    expectedSha256 = release.sha256,
+                    retainPrevious = true,
+                ) ?: throw IllegalStateException("当前 CLI 备份不存在，拒绝无回滚更新")
+                pendingUpdateBackup = backup
+                archive.delete()
+                archive = null
+
+                EngineBus.updateState.value = OpenCodeUpdateState.Restarting
+                engineJob = scope.launch { bootSequence() }
+                val restarted = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
+                    state.first { it is EngineState.Ready || it is EngineState.Failed }
+                }
+                val ready = restarted as? EngineState.Ready
+                if (ready == null ||
+                    compareSemver(ready.ocVersion.removePrefix("v"), release.version) != 0
+                ) {
+                    throw IllegalStateException(
+                        "新版本未通过 /api/info 健康检查或版本不匹配: ${restarted ?: "等待超时"}"
+                    )
+                }
+
+                OpenCodeBinaryInstaller.commitPrevious(backup)
+                pendingUpdateBackup = null
+                EngineBus.updateState.value = OpenCodeUpdateState.Completed(ready.ocVersion)
+                appendEngineNote("[${now()}] [update] OpenCode CLI 更新完成并通过 /api/info: ${ready.ocVersion}")
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                engineJob?.cancel()
+                killQuietly(engineProcess)
+                engineProcess = null
+                releaseWakeLock()
+                var recovery = "未能自动恢复旧引擎"
+                if (backup != null && backup.exists()) {
+                    runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
+                        .onSuccess { pendingUpdateBackup = null; recovery = "已回滚到旧 CLI" }
+                        .onFailure { recovery = "CLI 回滚失败: ${it.message}" }
+                }
+                if (wasRunning && pendingUpdateBackup == null) {
+                    state.value = EngineState.Stopped
+                    engineJob = scope.launch { bootSequence() }
+                    val restored = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
+                        state.first { it is EngineState.Ready || it is EngineState.Failed }
+                    }
+                    recovery += if (restored is EngineState.Ready) {
+                        "，旧版本服务已恢复(${restored.ocVersion})"
+                    } else {
+                        "，旧版本服务恢复失败"
+                    }
+                }
+                val message = "${error.message ?: error.javaClass.simpleName}；$recovery"
+                appendEngineNote("[${now()}] [update] FAILED: $message")
+                EngineBus.updateState.value = OpenCodeUpdateState.Failed(message)
+            } finally {
+                archive?.delete()
+                updateInProgress = false
+                if (state.value is EngineState.Failed) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    startAsForeground()
+                }
+            }
+        }
+    }
+
     /** FAILED 终态: 状态广播 + 诊断报告落盘(engine-diagnostics.txt) + 通知栏入口(P1 §3.2) */
     private fun fail(title: String, detail: String) {
         appendEngineNote("[${now()}] [FAILED] $title")
@@ -903,9 +1029,11 @@ class EngineService : Service() {
         notifyFailed(title)
         // [P1-4 修复] 原实现只 stopForeground 不 stopSelf, 服务降级为常驻 started service
         // 不被回收(scope 与 OkHttpClient 一直存活)。对比 stopEngine() 是有 stopSelf 的。
-        runCatching {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (!updateInProgress) {
+            runCatching {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -1039,6 +1167,11 @@ class EngineService : Service() {
         private const val NOTIFY_ID_FAILED = 1002
         const val ACTION_START = "dev.opencode.mobile.engine.START"
         const val ACTION_STOP = "dev.opencode.mobile.engine.STOP"
+        const val ACTION_UPDATE_ENGINE = "dev.opencode.mobile.engine.UPDATE"
+        private const val EXTRA_UPDATE_VERSION = "update_version"
+        private const val EXTRA_UPDATE_URL = "update_url"
+        private const val EXTRA_UPDATE_SHA256 = "update_sha256"
+        private const val EXTRA_UPDATE_SIZE = "update_size"
 
         private const val MAIN_ACTIVITY = "dev.opencode.mobile.ui.MainActivity"   // ui-layer 落点
         // full 变体资产路径。⚠ 不能以 .gz 结尾: AAPT2 会把 .gz 资产自动解压并去掉后缀
@@ -1057,6 +1190,7 @@ class EngineService : Service() {
         private const val HEALTH_TIMEOUT_MS = 60_000L
         private const val HEALTH_INTERVAL_MIN_MS = 300L
         private const val HEALTH_INTERVAL_MAX_MS = 2_000L
+        private const val UPDATE_RESTART_GRACE_MS = 20_000L
 
         // P1 D8: 崩溃守护退避与失败窗口(冻结参数)
         private const val BACKOFF_INITIAL_MS = 30_000L
@@ -1072,5 +1206,13 @@ class EngineService : Service() {
             Intent(c, EngineService::class.java).setAction(ACTION_START))
         fun stop(c: Context) = c.startService(
             Intent(c, EngineService::class.java).setAction(ACTION_STOP))
+
+        fun update(c: Context, release: OpenCodeRelease) = c.startForegroundService(
+            Intent(c, EngineService::class.java)
+                .setAction(ACTION_UPDATE_ENGINE)
+                .putExtra(EXTRA_UPDATE_VERSION, release.version)
+                .putExtra(EXTRA_UPDATE_URL, release.downloadUrl)
+                .putExtra(EXTRA_UPDATE_SHA256, release.sha256)
+                .putExtra(EXTRA_UPDATE_SIZE, release.size))
     }
 }

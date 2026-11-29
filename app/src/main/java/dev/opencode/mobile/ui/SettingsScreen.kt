@@ -50,6 +50,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.opencode.mobile.engine.EngineService
 import dev.opencode.mobile.engine.EngineState
+import dev.opencode.mobile.engine.OpenCodeRelease
+import dev.opencode.mobile.engine.OpenCodeReleaseUpdater
+import dev.opencode.mobile.engine.OpenCodeUpdateState
+import dev.opencode.mobile.engine.compareSemver
 import dev.opencode.mobile.engine.ExecCompat
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -155,6 +159,14 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     val engineState by EngineBus.state.collectAsState()
     val mode by app.engineMode.collectAsState()
     val webViewScale by app.webViewScale.collectAsState()
+    val updateState by EngineBus.updateState.collectAsState()
+    var updateRelease by remember { mutableStateOf<OpenCodeRelease?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    val runningVersion = (engineState as? EngineState.Ready)
+        ?.ocVersion?.removePrefix("v")?.takeIf { mode == AppController.MODE_LOCAL }
+    val updateBusy = updateState is OpenCodeUpdateState.Downloading ||
+        updateState is OpenCodeUpdateState.Installing ||
+        updateState is OpenCodeUpdateState.Restarting
 
     // None 模式表单本地态(保存前不落任何存储)
     val savedUrl = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
@@ -191,6 +203,77 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             }
         }
 
+        SectionCard("OpenCode CLI 更新") {
+            Text(
+                runningVersion?.let { "当前本地 CLI：v$it" } ?: "请先启动 Ubuntu 本地引擎后检查更新",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = runningVersion != null && !checkingUpdate && !updateBusy,
+                    onClick = {
+                        val current = runningVersion ?: return@Button
+                        checkingUpdate = true
+                        updateRelease = null
+                        EngineBus.updateState.value = OpenCodeUpdateState.Checking
+                        scope.launch {
+                            try {
+                                val latest = OpenCodeReleaseUpdater().fetchLatestStable()
+                                if (compareSemver(latest.version, current) > 0) {
+                                    updateRelease = latest
+                                    EngineBus.updateState.value =
+                                        OpenCodeUpdateState.Available(current, latest.version)
+                                } else {
+                                    EngineBus.updateState.value = OpenCodeUpdateState.UpToDate(current)
+                                }
+                            } catch (error: Throwable) {
+                                EngineBus.updateState.value = OpenCodeUpdateState.Failed(
+                                    error.message ?: "检查 OpenCode 更新失败"
+                                )
+                            } finally {
+                                checkingUpdate = false
+                            }
+                        }
+                    },
+                ) { Text(if (checkingUpdate) "检查中…" else "检查更新") }
+                if (updateRelease != null) {
+                    Button(
+                        enabled = !updateBusy,
+                        onClick = { EngineService.update(context, updateRelease!!) },
+                    ) { Text("立即更新") }
+                }
+            }
+            when (val update = updateState) {
+                is OpenCodeUpdateState.Idle -> Text(
+                    "通过 GitHub 正式 Release 检查官方 Linux ARM64 CLI。",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                is OpenCodeUpdateState.Checking -> Text("正在查询官方稳定版…")
+                is OpenCodeUpdateState.Available -> Text("发现新版本：v${update.latestVersion}（当前 v${update.currentVersion}）")
+                is OpenCodeUpdateState.UpToDate -> Text("已是最新稳定版：v${update.currentVersion}")
+                is OpenCodeUpdateState.Downloading -> {
+                    val percent = if (update.totalBytes > 0L) {
+                        (update.readBytes * 100L / update.totalBytes).toInt().coerceIn(0, 100)
+                    } else 0
+                    Text("下载 OpenCode CLI：$percent%")
+                }
+                is OpenCodeUpdateState.Installing -> Text("正在校验并替换 CLI（二进制备份保留）…")
+                is OpenCodeUpdateState.Restarting -> Text("正在重启引擎并验证 /api/info…")
+                is OpenCodeUpdateState.Completed -> {
+                    updateRelease = null
+                    Text("更新完成：v${update.version}")
+                }
+                is OpenCodeUpdateState.Failed -> Text(
+                    "更新失败：${update.message}",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Text(
+                "更新前会保留旧 CLI；只有新版本通过服务健康检查后才提交替换。更新失败会尝试回滚并重启旧版本。",
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+
         // ── 卡 1: 引擎模式(P1 §5.4) ──
         SectionCard("引擎模式") {
             ModeRow("Ubuntu 本地(proot + opencode serve)", mode == AppController.MODE_LOCAL) {
@@ -205,8 +288,14 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 TextButton(onClick = { probeResult = d }) { Text("查看诊断报告") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { EngineService.start(context) }) { Text("启动本地引擎") } // P3 §7.1
-                TextButton(onClick = { EngineService.stop(context) }) { Text("停止引擎") }   // P3 §7.1
+                Button(
+                    onClick = { EngineService.start(context) },
+                    enabled = !updateBusy,
+                ) { Text("启动本地引擎") }
+                TextButton(
+                    onClick = { EngineService.stop(context) },
+                    enabled = !updateBusy,
+                ) { Text("停止引擎") }
             }
         }
 

@@ -17,6 +17,7 @@ import android.content.Context
 import dev.opencode.mobile.engine.EngineHandle
 import dev.opencode.mobile.engine.EngineService
 import dev.opencode.mobile.engine.EngineState
+import dev.opencode.mobile.engine.OpenCodeUpdateState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 object EngineBus {
     /** 镜像 EngineService.state(P3 L223): STOPPED/INSTALLING/STARTING/READY/FAILED 状态卡渲染 */
     val state = MutableStateFlow<EngineState>(EngineState.Stopped)
+    val updateState = MutableStateFlow<OpenCodeUpdateState>(OpenCodeUpdateState.Idle)
 
     /** 镜像 EngineService.handle(P3 L225, replay=1): UI 任意时刻订阅可得最近句柄(P3 §7.1) */
     val handle = MutableSharedFlow<EngineHandle>(replay = 1, extraBufferCapacity = 1)

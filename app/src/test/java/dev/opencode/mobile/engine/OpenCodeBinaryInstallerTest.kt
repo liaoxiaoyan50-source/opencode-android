@@ -59,6 +59,48 @@ class OpenCodeBinaryInstallerTest {
     }
 
     @Test
+    fun keepsOldBinaryUntilUpdatedVersionIsCommittedOrRolledBack() {
+        val oldBinary = "#!/bin/sh\\necho old\\n".toByteArray()
+        val newBinary = "#!/bin/sh\\necho new\\n".toByteArray()
+        val oldArchive = archive(mapOf("opencode" to oldBinary))
+        val newArchive = archive(mapOf("package/bin/opencode" to newBinary))
+
+        OpenCodeBinaryInstaller.install(rootfs, { ByteArrayInputStream(oldArchive) }, sha256(oldArchive))
+        val backup = OpenCodeBinaryInstaller.install(
+            rootfs,
+            { ByteArrayInputStream(newArchive) },
+            sha256(newArchive),
+            retainPrevious = true,
+        )
+
+        assertTrue(backup?.isFile == true)
+        assertEquals(oldBinary.toList(), backup!!.readBytes().toList())
+        assertEquals(newBinary.toList(), File(rootfs, "usr/local/bin/opencode").readBytes().toList())
+
+        OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup)
+        assertEquals(oldBinary.toList(), File(rootfs, "usr/local/bin/opencode").readBytes().toList())
+    }
+
+    @Test
+    fun checksumFailureLeavesExistingBinaryUntouched() {
+        val oldBinary = "existing-good-binary".toByteArray()
+        val oldArchive = archive(mapOf("opencode" to oldBinary))
+        val invalidArchive = archive(mapOf("opencode" to "untrusted-binary".toByteArray()))
+        OpenCodeBinaryInstaller.install(rootfs, { ByteArrayInputStream(oldArchive) }, sha256(oldArchive))
+
+        assertFailsWith<IllegalStateException> {
+            OpenCodeBinaryInstaller.install(
+                rootfs,
+                { ByteArrayInputStream(invalidArchive) },
+                "0".repeat(64),
+                retainPrevious = true,
+            )
+        }
+
+        assertEquals(oldBinary.toList(), File(rootfs, "usr/local/bin/opencode").readBytes().toList())
+    }
+
+    @Test
     fun rejectsArchiveShaMismatchBeforeWritingBinary() {
         val packed = archive(mapOf("opencode" to "binary".toByteArray()))
 
