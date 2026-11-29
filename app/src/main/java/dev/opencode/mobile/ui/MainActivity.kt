@@ -213,15 +213,25 @@ fun AppRoot(app: AppController) {
 internal fun SimpleTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable (() -> Unit)? = null) {
     Column {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             if (onBack != null) TextButton(onClick = onBack) { Text("‹ 返回") }
-            Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+            Text(
+                title,
+                Modifier.padding(start = 6.dp),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
             actions?.invoke()
         }
-        androidx.compose.material3.HorizontalDivider()
+        androidx.compose.material3.HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+        )
     }
 }
 
@@ -237,12 +247,32 @@ internal fun OpenCodeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (dark) {
             darkColorScheme(
-                primary = Color(0xFFB2C5FF),
-                errorContainer = Color(0xFF93000A),
+                primary = Color(0xFFAFC4FF),
+                onPrimary = Color(0xFF142B59),
+                secondary = Color(0xFFC3CBE0),
+                background = Color(0xFF0E121B),
+                onBackground = Color(0xFFE8ECF5),
+                surface = Color(0xFF171D29),
+                onSurface = Color(0xFFE8ECF5),
+                surfaceVariant = Color(0xFF252E3D),
+                onSurfaceVariant = Color(0xFFBBC5D7),
+                outline = Color(0xFF465269),
+                error = Color(0xFFFFB4AB),
+                errorContainer = Color(0xFF690005),
             )
         } else {
             lightColorScheme(
-                primary = Color(0xFF2D5BFF),
+                primary = Color(0xFF365CCB),
+                onPrimary = Color(0xFFFFFFFF),
+                secondary = Color(0xFF53617A),
+                background = Color(0xFFF3F5FA),
+                onBackground = Color(0xFF191D27),
+                surface = Color(0xFFFFFFFF),
+                onSurface = Color(0xFF191D27),
+                surfaceVariant = Color(0xFFE9EDF5),
+                onSurfaceVariant = Color(0xFF566174),
+                outline = Color(0xFFD3DAE7),
+                error = Color(0xFFBA1A1A),
                 errorContainer = Color(0xFFFFDAD6),
             )
         },
