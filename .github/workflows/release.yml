@@ -141,7 +141,11 @@ jobs:
             echo "::error::snapshot contains volatile apt/dpkg/ldconfig build artifacts"
             exit 1
           fi
-          if ! tar -tzf dist/opencode-linux-arm64.tar.gz | grep -E '(^|/)opencode
+          if ! tar -tzf dist/opencode-linux-arm64.tar.gz | grep -E '(^|/)opencode$' >/dev/null; then
+            echo "::error::engine archive does not contain the opencode executable"
+            tar -tzf dist/opencode-linux-arm64.tar.gz | sed -n '1,30p'
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
