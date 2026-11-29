@@ -183,7 +183,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 steps = 15,
             )
             Text(
-                "默认 75%，可调范围 70%–150%。调整后立即生效并自动保存。",
+                "默认 75%，可调范围 70%–150%。调整自动保存，返回主界面时应用。",
                 style = MaterialTheme.typography.labelSmall,
             )
             TextButton(onClick = { app.setWebViewScale(OfficialWebViewport.DEFAULT_SCALE) }) {
