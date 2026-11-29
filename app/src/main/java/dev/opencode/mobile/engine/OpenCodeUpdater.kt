@@ -80,13 +80,16 @@ internal object OpenCodeReleaseCatalog {
         require(release.sha256.matches(Regex("^[0-9a-fA-F]{64}$"))) {
             "OpenCode release SHA-256 is invalid"
         }
-        require(release.size > 0L) { "OpenCode release asset size is invalid" }
+        require(release.size in 1L..MAX_ARCHIVE_SIZE_BYTES) {
+            "OpenCode release asset size is outside the accepted range"
+        }
         val uri = runCatching { URI(release.downloadUrl) }
             .getOrElse { throw IllegalArgumentException("OpenCode release URL is invalid", it) }
         val expectedPath = "/anomalyco/opencode/releases/download/v${release.version}/opencode-linux-arm64.tar.gz"
         require(
             uri.scheme == "https" &&
                 uri.host == "github.com" &&
+                (uri.port == -1 || uri.port == 443) &&
                 uri.rawUserInfo == null &&
                 uri.rawQuery == null &&
                 uri.rawFragment == null &&
@@ -99,7 +102,7 @@ internal object OpenCodeReleaseCatalog {
 class OpenCodeReleaseUpdater(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
     suspend fun fetchLatestStable(): OpenCodeRelease = withContext(Dispatchers.IO) {
@@ -145,6 +148,7 @@ class OpenCodeReleaseUpdater(
                 val body = response.body
                     ?: throw java.io.IOException("OpenCode binary download returned an empty body")
                 var read = 0L
+                var lastProgress = 0L
                 FileOutputStream(temporary, false).use { output ->
                     body.byteStream().use { input ->
                         val buffer = ByteArray(64 * 1024)
@@ -153,7 +157,10 @@ class OpenCodeReleaseUpdater(
                             if (count < 0) break
                             output.write(buffer, 0, count)
                             read += count
-                            onProgress(read, release.size)
+                            if (read - lastProgress >= 1024L * 1024L || read == release.size) {
+                                onProgress(read, release.size)
+                                lastProgress = read
+                            }
                         }
                     }
                 }
@@ -196,6 +203,7 @@ class OpenCodeReleaseUpdater(
     }
 
     private companion object {
+        const val MAX_ARCHIVE_SIZE_BYTES = 512L * 1024L * 1024L
         const val RELEASES_API =
             "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100"
     }

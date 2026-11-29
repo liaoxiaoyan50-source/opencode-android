@@ -258,7 +258,7 @@ class EngineService : Service() {
     private var engineProcess: Process? = null      // proot 子进程句柄
     private var engineJob: Job? = null              // 守护协程(bootSequence → superviseEngine)
     private var updateJob: Job? = null
-    private var updateInProgress = false
+    @Volatile private var updateInProgress = false
     private var pendingUpdateBackup: File? = null
     private var currentPort = 0                     // 本轮端口(49375..49435 内探测)
     private var currentMode = ExecMode.DIRECT       // 当前生效的执行模式(诊断引用)
@@ -298,14 +298,13 @@ class EngineService : Service() {
     }
 
     override fun onDestroy() {
-        // 若系统在新版本健康验证完成前杀掉服务，优先恢复备份二进制。
+        // 先杀引擎进程，再恢复尚未提交的更新备份，避免更新版进程继续使用已回滚文件。
+        killQuietly(engineProcess)
+        engineProcess = null
         pendingUpdateBackup?.let { backup ->
             runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
         }
         pendingUpdateBackup = null
-        // 先杀引擎进程再取消协程: superviseEngine 的 proc.waitFor() 依赖进程退出解除阻塞
-        killQuietly(engineProcess)
-        engineProcess = null
         wakeLock?.takeIf { it.isHeld }?.release()
         scope.cancel()
         super.onDestroy()
@@ -335,6 +334,10 @@ class EngineService : Service() {
     }
 
     private suspend fun bootSequenceInner() {
+        // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
+        if (OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+            appendEngineNote("[${now()}] [update] 检测到未提交更新备份，已回滚旧 CLI")
+        }
         // 步骤1: 快照就绪。判定含「是否需要升级」(P0-4 修复): 此前只判 installedVersion()==null,
         //        从不比对 bundled manifest 的 snapshotVersion, App 升级带来新快照时旧 rootfs 永不替换,
         //        P6 M3-2 验收项不可能通过。
@@ -1042,8 +1045,11 @@ class EngineService : Service() {
         val n = NotificationCompat.Builder(this, CHANNEL_ENGINE)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("OpenCode 引擎运行中")
-            .setContentText(if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu 快照引擎"
-                            else "Ubuntu 快照引擎启动中")
+            .setContentText(
+                if (updateInProgress) "正在更新 OpenCode CLI…"
+                else if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu 快照引擎"
+                else "Ubuntu 快照引擎启动中"
+            )
             .setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, mainActivityIntent(),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

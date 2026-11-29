@@ -236,11 +236,13 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                         }
                     },
                 ) { Text(if (checkingUpdate) "检查中…" else "检查更新") }
-                if (updateRelease != null) {
+                val canRetryUpdate = updateState is OpenCodeUpdateState.Available ||
+                    updateState is OpenCodeUpdateState.Failed
+                if (updateRelease != null && canRetryUpdate) {
                     Button(
                         enabled = !updateBusy,
                         onClick = { EngineService.update(context, updateRelease!!) },
-                    ) { Text("立即更新") }
+                    ) { Text(if (updateState is OpenCodeUpdateState.Failed) "重试更新" else "立即更新") }
                 }
             }
             when (val update = updateState) {
@@ -259,10 +261,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 }
                 is OpenCodeUpdateState.Installing -> Text("正在校验并替换 CLI（二进制备份保留）…")
                 is OpenCodeUpdateState.Restarting -> Text("正在重启引擎并验证 /api/info…")
-                is OpenCodeUpdateState.Completed -> {
-                    updateRelease = null
-                    Text("更新完成：v${update.version}")
-                }
+                is OpenCodeUpdateState.Completed -> Text("更新完成：v${update.version}")
                 is OpenCodeUpdateState.Failed -> Text(
                     "更新失败：${update.message}",
                     color = MaterialTheme.colorScheme.error,

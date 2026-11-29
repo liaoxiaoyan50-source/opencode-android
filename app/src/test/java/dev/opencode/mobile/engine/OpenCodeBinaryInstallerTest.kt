@@ -82,6 +82,26 @@ class OpenCodeBinaryInstallerTest {
     }
 
     @Test
+    fun abandonedUpdateIsRolledBackOnNextStartup() {
+        val oldBinary = "known-good-before-crash".toByteArray()
+        val newBinary = "new-binary-before-crash".toByteArray()
+        val oldArchive = archive(mapOf("opencode" to oldBinary))
+        val newArchive = archive(mapOf("opencode" to newBinary))
+        OpenCodeBinaryInstaller.install(rootfs, { ByteArrayInputStream(oldArchive) }, sha256(oldArchive))
+
+        OpenCodeBinaryInstaller.install(
+            rootfs,
+            { ByteArrayInputStream(newArchive) },
+            sha256(newArchive),
+            retainPrevious = true,
+        )
+
+        assertTrue(OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs))
+        assertEquals(oldBinary.toList(), File(rootfs, "usr/local/bin/opencode").readBytes().toList())
+        assertTrue(!File(rootfs, "usr/local/bin/opencode.previous").exists())
+    }
+
+    @Test
     fun checksumFailureLeavesExistingBinaryUntouched() {
         val oldBinary = "existing-good-binary".toByteArray()
         val oldArchive = archive(mapOf("opencode" to oldBinary))

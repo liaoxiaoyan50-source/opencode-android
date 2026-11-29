@@ -121,6 +121,21 @@ internal object OpenCodeBinaryInstaller {
         }
     }
 
+    /**
+     * Crash recovery: an uncommitted backup means the app died before the new CLI passed
+     * startup health validation. Restore the old binary before normal boot continues.
+     */
+    fun recoverPendingUpdate(rootfs: File): Boolean {
+        val previous = File(rootfs, "usr/local/bin/opencode.previous")
+        if (!previous.exists()) {
+            File(rootfs, "usr/local/bin/opencode.installing").delete()
+            return false
+        }
+        rollbackPrevious(rootfs, previous)
+        File(rootfs, "usr/local/bin/opencode.installing").delete()
+        return true
+    }
+
     /** Commit the new version only after its server passes the /api/info health check. */
     fun commitPrevious(previous: File?) {
         if (previous != null && previous.exists() && !previous.delete()) {
