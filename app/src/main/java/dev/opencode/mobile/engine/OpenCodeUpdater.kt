@@ -42,6 +42,7 @@ sealed class OpenCodeUpdateState {
 internal object OpenCodeReleaseCatalog {
     private val tagPattern = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
     private val digestPattern = Regex("^sha256:([0-9a-fA-F]{64})$")
+    private const val MAX_ARCHIVE_SIZE_BYTES = 512L * 1024L * 1024L
 
     fun latestStable(json: String): OpenCodeRelease {
         val releases = JSONArray(json)
