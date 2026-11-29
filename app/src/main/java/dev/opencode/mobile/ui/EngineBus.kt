@@ -17,6 +17,7 @@ import android.content.Context
 import dev.opencode.mobile.engine.EngineHandle
 import dev.opencode.mobile.engine.EngineService
 import dev.opencode.mobile.engine.EngineState
+import dev.opencode.mobile.engine.OpenCodeUpdateState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 object EngineBus {
     /** 镜像 EngineService.state(P3 L223): STOPPED/INSTALLING/STARTING/READY/FAILED 状态卡渲染 */
     val state = MutableStateFlow<EngineState>(EngineState.Stopped)
+    val updateState = MutableStateFlow<OpenCodeUpdateState>(OpenCodeUpdateState.Idle)
 
     /** 镜像 EngineService.handle(P3 L225, replay=1): UI 任意时刻订阅可得最近句柄(P3 §7.1) */
     val handle = MutableSharedFlow<EngineHandle>(replay = 1, extraBufferCapacity = 1)
@@ -73,6 +75,11 @@ class AppController(context: Context, val scope: CoroutineScope) {
     private val uiPrefs = appCtx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
 
     val engineMode = MutableStateFlow(uiPrefs.getString(KEY_MODE, MODE_LOCAL) ?: MODE_LOCAL)
+    val webViewScale = MutableStateFlow(
+        OfficialWebViewport.clamp(
+            uiPrefs.getFloat(KEY_WEBVIEW_SCALE, OfficialWebViewport.DEFAULT_SCALE)
+        )
+    )
     private val remote = MutableStateFlow(loadRemote())
 
     /** None 模式远程配置; 密码不进本类(仅 KeyVault 密文槽, P1 §3.4/M2-5) */
@@ -94,7 +101,7 @@ class AppController(context: Context, val scope: CoroutineScope) {
                 if (cfg.url.isBlank()) null
                 else EngineClient(
                     baseUrl = cfg.url,                                    // P1 §3.4: 用户配置 http(s)://host[:port]
-                    username = cfg.user.ifBlank { "opencode" },           // 可选用户名, 缺省 opencode(P1 §3.4)
+                    username = "opencode",                               // V2 Basic Auth 用户名固定为 opencode
                     password = KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: "", // Keystore 密文解密, 仅内存
                     scope = scope,
                 )
@@ -115,6 +122,13 @@ class AppController(context: Context, val scope: CoroutineScope) {
         remote.value = loadRemote()
     }
 
+    /** Persist the official Web UI iframe scale; zoom updates do not restart pairing. */
+    fun setWebViewScale(scale: Float) {
+        val safeScale = OfficialWebViewport.clamp(scale)
+        uiPrefs.edit().putFloat(KEY_WEBVIEW_SCALE, safeScale).apply()
+        webViewScale.value = safeScale
+    }
+
     /** 切换引擎模式(P1: Ubuntu 本地 / None 远程) */
     fun setEngineMode(mode: String) {
         uiPrefs.edit().putString(KEY_MODE, mode).apply()
@@ -126,6 +140,7 @@ class AppController(context: Context, val scope: CoroutineScope) {
         const val KEY_MODE = "engine_mode"       // "local" | "none"
         const val KEY_REMOTE_URL = "remote_url"  // None 模式地址(非机密, 明文可存)
         const val KEY_REMOTE_USER = "remote_user"
+        const val KEY_WEBVIEW_SCALE = "webview_scale"
         const val MODE_LOCAL = "local"           // P1: Ubuntu 本地引擎(proot + opencode serve)
         const val MODE_NONE = "none"             // P1: None 远程模式(用户配置 http(s)://host[:port])
     }

@@ -41,6 +41,27 @@ class EngineLogicTest {
         assertEquals(0, compareSemver("2.0.0", "2.0.0"))
     }
 
+    @Test
+    fun `shared storage requires all files access on Android 11 and newer`() {
+        assertTrue(hasSharedStorageAccess(30, { true }, { false }, { false }))
+        assertFalse(hasSharedStorageAccess(30, { false }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(35, { false }, { true }, { true }))
+    }
+
+    @Test
+    fun `shared storage requires legacy read and write permissions on Android 10 and older with runtime permissions`() {
+        assertTrue(hasSharedStorageAccess(29, { false }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(29, { false }, { true }, { false }))
+        assertFalse(hasSharedStorageAccess(26, { false }, { false }, { true }))
+        assertTrue(hasSharedStorageAccess(22, { false }, { false }, { false }))
+    }
+
+    @Test
+    fun `permission probe exceptions fail closed without blocking engine startup`() {
+        assertFalse(hasSharedStorageAccess(35, { error("framework probe unavailable") }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(29, { false }, { true }, { error("permission probe unavailable") }))
+    }
+
     // ── SelfHeal.match ──────────────────────────────────────────────
 
     @Test
@@ -78,6 +99,52 @@ class EngineLogicTest {
     }
 
     // ── bootSequence 决策函数 ───────────────────────────────────────
+
+    @Test
+    fun `snapshot fingerprint avoids unnecessary rebuilds and detects changed assets`() {
+        val sameAssets = SnapshotManifest(
+            snapshotVersion = "20261129-oc2.4.2",
+            ocVersion = "2.4.2",
+            sha256 = "a".repeat(64),
+            size = 100L,
+            engineSha256 = "b".repeat(64),
+            engineSize = 200L,
+        )
+        assertFalse(
+            needsSnapshotInstall(
+                installedVersion = "20261128-oc2.4.2",
+                bundled = sameAssets,
+                installedSha256 = "a".repeat(64),
+                installedEngineSha256 = "b".repeat(64),
+            ),
+            "内容哈希不变时，快照日期变化不应触发 455 MiB 重装",
+        )
+        assertTrue(
+            needsSnapshotInstall(
+                installedVersion = sameAssets.snapshotVersion,
+                bundled = sameAssets,
+                installedSha256 = "c".repeat(64),
+                installedEngineSha256 = "b".repeat(64),
+            ),
+            "rootfs 资产变化必须触发安装",
+        )
+        assertTrue(
+            needsSnapshotInstall(
+                installedVersion = sameAssets.snapshotVersion,
+                bundled = sameAssets,
+                installedSha256 = "a".repeat(64),
+                installedEngineSha256 = "d".repeat(64),
+            ),
+            "OpenCode 二进制资产变化必须触发安装",
+        )
+        assertTrue(
+            needsSnapshotInstall(
+                installedVersion = "20261128-oc2.4.2",
+                bundled = sameAssets,
+            ),
+            "旧版本没有哈希元数据时必须回退到版本比较，不能假定资产相同",
+        )
+    }
 
     @Test
     fun `needsSnapshotInstall logic`() {

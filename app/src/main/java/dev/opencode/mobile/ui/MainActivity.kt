@@ -1,27 +1,38 @@
 /**
- * MainActivity.kt — 应用入口与导航(会话 ↔ 聊天 ↔ 设置 ↔ 终端)
+ * MainActivity.kt — 应用入口与导航（官方 V2 Web UI ↔ 设置 ↔ 终端）
  *
- * 设计思路(契约出处见行内注释):
- *   1. 包名/类名 = dev.opencode.mobile.ui.MainActivity —— P3 EngineService companion
- *      MAIN_ACTIVITY 常量(L798)经 Class.forName 定位通知点击落点, 重构类名必须同步 P3(P3 §7.1)。
- *   2. 注入时序(P3 §7.1 关键): onCreate 第一时间设置 Settings.authJsonProvider ——
- *      早于任何 EngineService.start 调用; 回调在引擎 bootSequence 写 oc-auth/auth.json 时
- *      触发(P3 L535-541), 文本仅经内存传递, UI 层不持久化明文(P1 §3.4 安全红线)。
- *   3. 自动拉起: Ubuntu 本地模式且引擎处于 Stopped 时 EngineService.start(M1-1: 开 App
- *      90 秒内可对话; Failed 终态不自动重启, 由用户在设置页处置或转 None 模式)。
- *   4. 导航为轻量 sealed 状态机(不引 navigation-compose, 减少 UI 层依赖面);
- *      client 由 AppController 流式供给, 其变化(引擎重启 password 轮换/None 配置变更)
- *      经 LaunchedEffect 传给 ChatController 重建订阅(P3 §7.1)。
+ * Android 原生层负责 PRoot/Ubuntu 运行时、引擎生命周期、凭据注入与 WebView 容器；
+ * 聊天、会话、模型设置等主交互由 OpenCode V2 Server 自带的官方 Web UI 提供。
+ * EngineClient 在该入口仅用于 V2 服务信息探测和配对码请求；不再驱动 V1 原生聊天页。
+ *
+ * 包名和 MainActivity 类名保持稳定，EngineService 的通知点击依赖该入口。
  */
 package dev.opencode.mobile.ui
 
 import android.os.Bundle
+import android.os.Environment
+import android.os.PowerManager
+import android.content.Intent
+import android.net.Uri
+import android.view.Window
+import android.view.WindowInsets as AndroidWindowInsets
+import android.view.WindowInsetsController
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,8 +41,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,9 +61,20 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var app: AppController
+    private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
+    private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
+    private var storageSettingsOpened = false
+    private var batterySettingsOpened = false
+    private var engineStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { beginStartupPermissionFlow() }
+        storagePermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { continuePermissionFlow() }
 
         // P3 §7.1 注入点①: startEngine 前设置 authJsonProvider(onCreate 早于下方 start 调用);
         // 回调返回 Keystore 解密的 auth.json 文本, 引擎层写 oc-auth(P1 §3.5 唯一写入者原则)
@@ -62,24 +82,90 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
         app = AppController(applicationContext, appScope)
 
-        // [安全/功能] API 33+ 运行时申请通知权限。Manifest 声明了 POST_NOTIFICATIONS,
-        // 但此前从不申请 → 引擎前台服务通知与 FAILED 诊断通知在真机上不可见。
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            runCatching {
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    REQ_POST_NOTIFICATIONS)
+        setContent { OpenCodeTheme { AppRoot(app) } }
+        // Apply immersive mode only after the first content view is installed and attached.
+        window.decorView.post {
+            if (hasWindowFocus() && !isFinishing && !isDestroyed) {
+                configureImmersiveStatusBar(window)
             }
         }
-
-        // M1-1: 本地模式开 App 自动拉引擎(Failed 终态不自动重启, 避免 D8 10 分钟窗内空转)
-        if (app.engineMode.value == AppController.MODE_LOCAL &&
-            EngineBus.state.value is EngineState.Stopped
+        // Request notification permission first; then gate startup on storage and battery settings.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            EngineService.start(this) // P3 §7.1: companion start/stop
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            beginStartupPermissionFlow()
         }
+    }
 
-        setContent { OpenCodeTheme { AppRoot(app) } }
+    private fun beginStartupPermissionFlow() {
+        ensureStorageAccess()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (storageSettingsOpened) {
+            storageSettingsOpened = false
+            continuePermissionFlow()
+        } else if (batterySettingsOpened) {
+            batterySettingsOpened = false
+            startEngineAfterPermissions()
+        }
+    }
+
+    private fun ensureStorageAccess() {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (!Environment.isExternalStorageManager()) {
+                storageSettingsOpened = true
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                }.onFailure { storageSettingsOpened = false; continuePermissionFlow() }
+            } else continuePermissionFlow()
+        } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+            val perms = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (perms.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                storagePermissionLauncher.launch(perms)
+            } else continuePermissionFlow()
+        } else continuePermissionFlow()
+    }
+
+    private fun continuePermissionFlow() {
+        val prefs = getSharedPreferences("startup_permissions", MODE_PRIVATE)
+        val power = getSystemService(PowerManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 23 && !power.isIgnoringBatteryOptimizations(packageName)
+            && !prefs.getBoolean("battery_prompted", false)) {
+            prefs.edit().putBoolean("battery_prompted", true).apply()
+            batterySettingsOpened = true
+            runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")))
+            }.onFailure { batterySettingsOpened = false; startEngineAfterPermissions() }
+        } else startEngineAfterPermissions()
+    }
+
+    private fun startEngineAfterPermissions() {
+        if (engineStarted) return
+        engineStarted = true
+        if (app.engineMode.value == AppController.MODE_LOCAL &&
+            EngineBus.state.value is EngineState.Stopped) {
+            EngineService.start(this)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isFinishing && !isDestroyed) {
+            // Re-apply after returning from system UI / permission dialogs.
+            window.decorView.post {
+                if (hasWindowFocus() && !isFinishing && !isDestroyed) {
+                    configureImmersiveStatusBar(window)
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -95,41 +181,35 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 // ─────────────────────────── 导航 ───────────────────────────
 
 private sealed class Nav {
-    data object Sessions : Nav()               // 会话列表(SessionsPane)
-    data class Chat(val sessionId: String) : Nav() // 聊天(ChatPane)
-    data object Settings : Nav()               // 设置(SettingsScreen)
-    data object Terminal : Nav()               // 终端形态(TerminalScreen)
+    data object Web : Nav()
+    data object Settings : Nav()
 }
 
 @Composable
 fun AppRoot(app: AppController) {
     val client by app.client.collectAsState()
-    var nav by remember { mutableStateOf<Nav>(Nav.Sessions) }
-    val chat = remember { ChatController(app.scope) }
+    val engineState by EngineBus.state.collectAsState()
+    val webViewScale by app.webViewScale.collectAsState()
+    var nav by remember { mutableStateOf<Nav>(Nav.Web) }
 
-    // client 变化 = 凭据变化: 引擎重启(password 轮换, P3 §7.1「勿跨重启缓存旧值」)/
-    // None 配置变更/模式切换 → ChatController 取消旧订阅、以新凭据重建并全量重载
-    LaunchedEffect(client) { chat.bind(client) }
+    BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
 
-    // [P1-5 修复] 组合离开时(Activity 销毁/转屏/进程重建)显式解绑 ChatController。
-    // 此前只依赖 scope.cancel 的时序, 订阅句柄从未被显式 cancel。
-    // 配额归还由 SseConnection.run 的 finally 单点负责(P0-2), dispose 保证语义明确。
-    DisposableEffect(Unit) {
-        onDispose { chat.dispose() }
-    }
-
-    BackHandler(enabled = nav != Nav.Sessions) { nav = Nav.Sessions }
-
-    when (val n = nav) {
-        Nav.Sessions -> SessionsPane(
-            chat = chat, app = app,
-            onOpenSession = { id -> chat.open(id); nav = Nav.Chat(id) },
-            onOpenSettings = { nav = Nav.Settings },
-            onOpenTerminal = { nav = Nav.Terminal },
-        )
-        is Nav.Chat -> ChatPane(chat = chat, onBack = { chat.open(null); nav = Nav.Sessions })
-        Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Sessions })
-        Nav.Terminal -> TerminalScreen(onBack = { nav = Nav.Sessions })
+    // Hide only the top status-bar inset; keep the bottom system navigation/gesture area clear.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding(),
+    ) {
+        when (nav) {
+            Nav.Web -> OfficialWebScreen(
+                client = client,
+                engineState = engineState,
+                pageScale = webViewScale,
+                onOpenSettings = { nav = Nav.Settings },
+            )
+            Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
+        }
     }
 }
 
@@ -140,15 +220,25 @@ fun AppRoot(app: AppController) {
 internal fun SimpleTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable (() -> Unit)? = null) {
     Column {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             if (onBack != null) TextButton(onClick = onBack) { Text("‹ 返回") }
-            Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+            Text(
+                title,
+                Modifier.padding(start = 6.dp),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
             actions?.invoke()
         }
-        androidx.compose.material3.HorizontalDivider()
+        androidx.compose.material3.HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+        )
     }
 }
 
@@ -164,15 +254,56 @@ internal fun OpenCodeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (dark) {
             darkColorScheme(
-                primary = Color(0xFFB2C5FF),
-                errorContainer = Color(0xFF93000A),
+                primary = Color(0xFFAFC4FF),
+                onPrimary = Color(0xFF142B59),
+                secondary = Color(0xFFC3CBE0),
+                background = Color(0xFF0E121B),
+                onBackground = Color(0xFFE8ECF5),
+                surface = Color(0xFF171D29),
+                onSurface = Color(0xFFE8ECF5),
+                surfaceVariant = Color(0xFF252E3D),
+                onSurfaceVariant = Color(0xFFBBC5D7),
+                outline = Color(0xFF465269),
+                error = Color(0xFFFFB4AB),
+                errorContainer = Color(0xFF690005),
             )
         } else {
             lightColorScheme(
-                primary = Color(0xFF2D5BFF),
+                primary = Color(0xFF365CCB),
+                onPrimary = Color(0xFFFFFFFF),
+                secondary = Color(0xFF53617A),
+                background = Color(0xFFF3F5FA),
+                onBackground = Color(0xFF191D27),
+                surface = Color(0xFFFFFFFF),
+                onSurface = Color(0xFF191D27),
+                surfaceVariant = Color(0xFFE9EDF5),
+                onSurfaceVariant = Color(0xFF566174),
+                outline = Color(0xFFD3DAE7),
+                error = Color(0xFFBA1A1A),
                 errorContainer = Color(0xFFFFDAD6),
             )
         },
         content = content,
     )
+}
+
+/** Hide the status bar for an edge-to-edge official Web UI; keep navigation bar available. */
+internal fun configureImmersiveStatusBar(window: Window) {
+    // Do not let the decor view reserve a blank status-bar strip when the bar is hidden.
+    // Compose adds back only navigation-bar insets at the AppRoot boundary.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        window.insetsController?.let { controller ->
+            controller.hide(AndroidWindowInsets.Type.statusBars())
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        )
+    }
 }

@@ -6,14 +6,14 @@
  *      控制, 状态经 state(EngineState) 广播给 Compose 层; EngineHandle{baseUrl, password,
  *      ocVersion} 是 UI 层唯一对接句柄(P1 §3.4/§5.3)。
  *   2. ExecCompat 探测(P1 §3.2 C2):
- *        L1  — 对 rootfs 内 /usr/bin/env 直接 execve 一次: 0→DIRECT; EACCES/Permission
- *              denied→QEMU; 其他异常→QEMU+诊断; 结果落盘 {filesDir}/.exec-mode, 设置页可清缓存重探测。
+ *        L1  — 对 rootfs 内 /usr/bin/env 做快速探测: 0→DIRECT; EACCES 且外置 Loader 可执行→DIRECT+PROOT_LOADER;
+ *              只有 Loader 不可用时才 QEMU; 新规则结果写入 .exec-mode-v2 并废弃旧缓存。
  *        L2  — 启动自愈: 健康检查 60s 超时且本轮从未 READY → 读 engine.log 尾部 4KB →
  *              命中特征串(P1 §3.2 四条 + P2b §6 正面 7 条; 负面样例 "can't sanitize binding"
- *              强制排除防误判) → 删 .exec-mode + 清 PROOT_TMP_DIR → 强制 QEMU 重试一次 →
+ *              强制排除防误判) → 删 .exec-mode-v2 + 清 PROOT_TMP_DIR → 强制 QEMU 重试一次 →
  *              仍失败进 FAILED 终态(诊断报告 + None 远程模式引导文案)。
- *   3. 启动参数(P1 §3.6 C6): 端口 4096..4160 探测首个空闲口; env -i 全量注入 guest 环境
- *      变量; 健康检查 GET /global/health 指数退避 300ms 起上限 2s, 总超时 60s。
+ *   3. 启动参数(P1 §3.6 C6): 端口 49375..49435 探测首个空闲口; env -i 全量注入 guest 环境
+ *      变量; 健康检查 GET /api/info 指数退避 300ms 起上限 2s, 总超时 60s。
  *   4. 保活(P1 D8): Foreground Service(dataSync) + PARTIAL WakeLock(上限 6h 可配) +
  *      崩溃守护退避 30s→1m→2m、10 分钟窗内 3 连败进 FAILED 终态(冻结参数)。
  *   5. 安全红线: 引擎仅绑 127.0.0.1; Basic Auth 口令 = SecureRandom 32 位小写 hex(P1 §3.4),
@@ -45,6 +45,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -53,7 +55,6 @@ import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -84,7 +85,8 @@ data class EngineHandle(val baseUrl: String, val password: String, val ocVersion
 
 object ExecCompat {
 
-    private const val CACHE_FILE = ".exec-mode"      // P1 §3.2: 探测缓存落盘文件名(定稿)
+    private const val CACHE_FILE = ".exec-mode-v2"   // 新的 Loader-aware 探测规则; 禁止沿用旧 QEMU 缓存
+    private const val LEGACY_CACHE_FILE = ".exec-mode"
     private const val DIAG_FILE = ".exec-mode.diag"  // 最近一次 L1 判定依据(诊断报告引用)
 
     /**
@@ -92,13 +94,18 @@ object ExecCompat {
      * 探测与 proot 内行为等价的依据: SELinux 对 execve 的拦截先于 ptrace(P1 §3.2)。
      */
     fun detect(rootfs: File, nativeDir: String, filesDir: File): ExecMode {
+        // v1 缓存把 raw execve(EACCES) 直接记成 QEMU；新版本已改为优先使用
+        // nativeLibraryDir 中的外置 PRoot Loader。升级后必须废弃旧结论，不能沿用旧 QEMU。
+        runCatching { File(filesDir, LEGACY_CACHE_FILE).delete() }
         val cache = File(filesDir, CACHE_FILE)
         if (cache.exists()) {
             val cached = runCatching { ExecMode.valueOf(cache.readText().trim()) }.getOrNull()
             if (cached != null) return cached
             cache.delete() // 缓存内容非法 → 视为无缓存
         }
-        val r = runProbe(rootfs)
+        val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
+        val hasExternalLoader = externalLoader.isFile && externalLoader.canExecute()
+        val r = runProbe(rootfs, hasExternalLoader)
         writeDiag(filesDir, r.diagnostic)
         runCatching { cache.writeText(r.mode.name) } // 落盘失败不阻断启动
         return r.mode
@@ -111,7 +118,10 @@ object ExecCompat {
     }
 
     /** 清除探测缓存(L2 自愈处置第 1 步也复用本方法) */
-    fun clearCache(filesDir: File) { File(filesDir, CACHE_FILE).delete() }
+    fun clearCache(filesDir: File) {
+        File(filesDir, CACHE_FILE).delete()
+        File(filesDir, LEGACY_CACHE_FILE).delete()
+    }
 
     /** 最近一次 L1 探测诊断(FAILED 诊断报告引用) */
     fun readDiag(filesDir: File): String =
@@ -133,10 +143,11 @@ object ExecCompat {
      * 步骤2: File.setExecutable(true)
      * 步骤3: ProcessBuilder(env, --version), 5 秒超时
      * 步骤4a: 退出码 0 → DIRECT
-     * 步骤4b: 异常链含 EACCES / "Permission denied" → QEMU(SELinux execute 拦截)
+     * 步骤4b: EACCES 且 nativeLibraryDir 外置 PRoot Loader 可执行 → DIRECT(由 PRoot Loader 加载 guest ELF);
+     *         仅外置 Loader 不可用时才 QEMU。原始 ProcessBuilder 探测不代表 PRoot Loader 的执行能力。
      * 步骤4c: 其他异常(超时/崩溃/非 0 退出) → QEMU(安全兜底) + 诊断记录
      */
-    private fun runProbe(rootfs: File): ProbeResult {
+    private fun runProbe(rootfs: File, hasExternalLoader: Boolean): ProbeResult {
         // 步骤 1
         val env = File(rootfs, "usr/bin/env")
         if (!env.exists()) {
@@ -155,9 +166,18 @@ object ExecCompat {
                 .redirectErrorStream(true).start()
         } catch (e: Exception) {
             return if (isPermissionDenied(e)) {
-                // 步骤 4b
-                ProbeResult(ExecMode.QEMU,
-                    "L1 步骤4b: exec 被拒(${e.message}) → QEMU(EACCES/SELinux execute 拦截)")
+                // raw ProcessBuilder exec 与 PRoot 内部执行不是同一条路径。
+                // PRoot 从 nativeLibraryDir 启动外置 Loader，再由 Loader 映射 rootfs ELF；
+                // 因此 raw exec 的 EACCES 不应在 Loader 可用时强制进入同架构 QEMU。
+                val mode = execModeAfterPermissionDenied(hasExternalLoader)
+                ProbeResult(
+                    mode,
+                    if (hasExternalLoader) {
+                        "L1 步骤4b: raw exec 被 SELinux 拒绝；外置 PRoot Loader 可执行，使用 DIRECT + PROOT_LOADER"
+                    } else {
+                        "L1 步骤4b: exec 被拒(${e.message}) 且外置 PRoot Loader 不可用 → QEMU 兜底"
+                    },
+                )
             } else {
                 // 步骤 4c
                 ProbeResult(ExecMode.QEMU,
@@ -236,7 +256,10 @@ class EngineService : Service() {
     // ——— 核心字段 ———
     private var engineProcess: Process? = null      // proot 子进程句柄
     private var engineJob: Job? = null              // 守护协程(bootSequence → superviseEngine)
-    private var currentPort = 0                     // 本轮端口(4096..4160 内探测)
+    private var updateJob: Job? = null
+    @Volatile private var updateInProgress = false
+    private var pendingUpdateBackup: File? = null
+    private var currentPort = 0                     // 本轮端口(49375..49435 内探测)
     private var currentMode = ExecMode.DIRECT       // 当前生效的执行模式(诊断引用)
     private var enginePassword = ""                 // 本轮 Basic Auth 口令(随机, 仅内存)
     private var wakeLock: PowerManager.WakeLock? = null
@@ -247,9 +270,12 @@ class EngineService : Service() {
     private val workspace: File get() = File(getExternalFilesDir(null), "workspace") // P1 §3.5: 外部私有工作区
     private val nativeDir: String get() = applicationInfo.nativeLibraryDir  // P1 §3.5: 唯一可执行区
     private val authDir: File get() = File(filesDir, "oc-auth")          // P1 §3.5: 配置注入目录
-    // P2b §5-3: proot loader 内嵌, 运行期提取到 PROOT_TMP_DIR。落点取 cache 的 proot 子目录
-    // 而非 cache 根(防 L2 清缓存误删 lite 变体下载产物; 语义同「app cache」, 偏差已列 P3 §10 请终裁)
+    // PRoot 普通临时文件目录。可执行 loader 单独随 APK 放在 nativeLibraryDir，
+    // 不得释放到这里（Android untrusted_app 的 W^X 策略禁止从 app-writable cache exec）。
     private val prootTmpDir: File get() = File(cacheDir, "proot")
+    private val engineLog by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        BoundedLogFile(File(filesDir, "engine.log"), maxBytes = LOG_CAP_BYTES)
+    }
 
     // ── Service 入口 ─────────────────────────────────────────────
 
@@ -264,6 +290,7 @@ class EngineService : Service() {
         when (intent?.action) {
             ACTION_START -> startForegroundAndEngine()
             ACTION_STOP   -> stopEngine("用户停止")
+            ACTION_UPDATE_ENGINE -> updateOpenCode(intent)
             // START_STICKY 被系统回收重建时 intent 为 null: 必须先 startForeground
             // (否则 ~5s 内 ForegroundServiceDidNotStartInTimeException 崩溃),
             // 并自动拉起引擎(快照已就绪则秒级进 Starting, 兼顾 M1-3 恢复语义)
@@ -273,9 +300,13 @@ class EngineService : Service() {
     }
 
     override fun onDestroy() {
-        // 先杀引擎进程再取消协程: superviseEngine 的 proc.waitFor() 依赖进程退出解除阻塞
+        // 先杀引擎进程，再恢复尚未提交的更新备份，避免更新版进程继续使用已回滚文件。
         killQuietly(engineProcess)
         engineProcess = null
+        pendingUpdateBackup?.let { backup ->
+            runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
+        }
+        pendingUpdateBackup = null
         wakeLock?.takeIf { it.isHeld }?.release()
         scope.cancel()
         super.onDestroy()
@@ -284,6 +315,7 @@ class EngineService : Service() {
     // ── 启动编排 ─────────────────────────────────────────────────
 
     private fun startForegroundAndEngine() {
+        if (updateInProgress) return
         startAsForeground()
         if (engineJob?.isActive == true) return // 防重复启动(服务重建/重复点击)
         engineJob = scope.launch { bootSequence() }
@@ -304,6 +336,14 @@ class EngineService : Service() {
     }
 
     private suspend fun bootSequenceInner() {
+        // Restore/clean any interrupted rootfs directory swap before CLI rollback or install checks.
+        runCatching { installer.recoverInterruptedInstall() }
+            .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
+
+        // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
+        if (OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+            appendEngineNote("[${now()}] [update] 检测到未提交更新备份，已回滚旧 CLI")
+        }
         // 步骤1: 快照就绪。判定含「是否需要升级」(P0-4 修复): 此前只判 installedVersion()==null,
         //        从不比对 bundled manifest 的 snapshotVersion, App 升级带来新快照时旧 rootfs 永不替换,
         //        P6 M3-2 验收项不可能通过。
@@ -316,7 +356,12 @@ class EngineService : Service() {
                     "当前 App ${appVersionName()}。请升级 App 后再启动本地引擎(P1 §3.1)。")
         }
         val installed = installer.installedVersion()
-        val needsInstall = needsSnapshotInstall(installed, bundled)
+        val needsInstall = needsSnapshotInstall(
+            installedVersion = installed,
+            bundled = bundled,
+            installedSha256 = installer.installedSha256(),
+            installedEngineSha256 = installer.installedEngineSha256(),
+        )
         if (needsInstall) {
             if (installed != null && bundled != null) {
                 appendEngineNote(
@@ -335,12 +380,45 @@ class EngineService : Service() {
         runCatching { writeOcAuth() }
             .onFailure { return fail("oc-auth 注入失败", it.stackTraceToString()) }
 
-        // 步骤3: PROOT_TMP_DIR 就绪(P2b §5-3: 启动前确保存在且可写, loader 运行期提取于此)
-        runCatching { prootTmpDir.mkdirs() }
-            .onFailure { return fail("缓存目录不可写", it.stackTraceToString()) }
+        // 步骤3: Android W^X 兼容的外置 PRoot loader 必须位于 nativeLibraryDir。
+        // 不再允许 PRoot 把 loader 临时释放到 app-writable cache（untrusted_app 不可 exec）。
+        val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
+        if (!externalLoader.isFile || !externalLoader.canExecute()) {
+            return fail(
+                "PRoot 外置 Loader 缺失或不可执行",
+                "期望路径: ${externalLoader.absolutePath}\n" +
+                    "exists=${externalLoader.exists()}, isFile=${externalLoader.isFile}, " +
+                    "canRead=${externalLoader.canRead()}, canExecute=${externalLoader.canExecute()}\n" +
+                    "请重新安装包含 libproot-loader.so 的 Full APK；不能从 cache 临时解包 loader。",
+            )
+        }
+        appendEngineNote(
+            "[${now()}] [preflight] PROOT_LOADER=${externalLoader.absolutePath} " +
+                "exists=true executable=true"
+        )
+
+        // PROOT_TMP_DIR 只作为普通临时文件目录；不再承载可执行 loader。
+        runCatching {
+            if (!prootTmpDir.isDirectory && !prootTmpDir.mkdirs()) {
+                error("mkdirs 返回 false: ${prootTmpDir.absolutePath}")
+            }
+            check(prootTmpDir.isDirectory) { "不是目录: ${prootTmpDir.absolutePath}" }
+            check(prootTmpDir.canWrite()) { "不可写: ${prootTmpDir.absolutePath}" }
+            val probe = File.createTempFile("proot-preflight-", ".tmp", prootTmpDir)
+            check(probe.delete()) { "无法删除临时探针文件: ${probe.absolutePath}" }
+        }.onFailure {
+            return fail("PRoot 临时目录不可用", it.stackTraceToString())
+        }
+        appendEngineNote("[${now()}] [preflight] PROOT_TMP_DIR=${prootTmpDir.absolutePath} writable=true")
 
         // 步骤4: ExecCompat L1 选模式(结果落盘 {filesDir}/.exec-mode, P1 §3.2)
         currentMode = ExecCompat.detect(rootfs, nativeDir, filesDir)
+
+        // QEMU 是 Android 宿主侧 AArch64 可执行文件。先脱离 PRoot 单独运行 --version，
+        // 将“QEMU 自身崩溃”与“QEMU 内执行 guest ELF 时崩溃”分开诊断。
+        if (currentMode == ExecMode.QEMU) {
+            probeQemuHostBinary()?.let { return fail("QEMU 宿主程序自检失败", it) }
+        }
 
         // 步骤5: 本轮 Basic Auth 口令(P1 §3.4: SecureRandom 32 位小写 hex, 仅内存, 重启即轮换)
         enginePassword = randomToken(32)
@@ -356,34 +434,73 @@ class EngineService : Service() {
      * 两路最终都汇聚到 SnapshotInstaller.install(SHA-256 → 解压 → 原子 rename)。
      */
     private suspend fun installSnapshot(manifest: SnapshotManifest) {
-        val hasBundledTar = runCatching { assets.open(SNAPSHOT_ASSET).close(); true }.getOrDefault(false)
-        if (hasBundledTar) {
-            state.value = EngineState.Installing(InstallProgress.Finishing)
+        val engineFileName = manifest.engineFile
+            ?: throw IllegalStateException("manifest 缺少 engineFile：需要独立的 OpenCode V2 二进制资产")
+        val engineSha256 = manifest.engineSha256
+            ?: throw IllegalStateException("manifest 缺少 engineSha256：拒绝安装未校验的 V2 二进制")
+        require(manifest.engineSize > 0) { "manifest engineSize 无效" }
+
+        val hasBundledAssets = runCatching {
+            assets.open(SNAPSHOT_ASSET).close()
+            assets.open(ENGINE_ASSET).close()
+            true
+        }.getOrDefault(false)
+
+        val downloaded = mutableListOf<File>()
+        try {
+            val rootfsFile: File?
+            val openRootfs: () -> java.io.InputStream
+            val openEngineArchive: () -> java.io.InputStream
+
+            if (hasBundledAssets) {
+                rootfsFile = null
+                openRootfs = SnapshotInstaller.fromAssets(this@EngineService, SNAPSHOT_ASSET)
+                openEngineArchive = SnapshotInstaller.fromAssets(this@EngineService, ENGINE_ASSET)
+            } else {
+                // lite: rootfs 与官方 OpenCode 二进制包分开下载、分别校验。
+                val base = Settings.snapshotMirror(this).ifBlank { SnapshotSource.DEFAULT_BASE }
+                val dlClient = OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.SECONDS) // 大文件下载: 不设读超时
+                    .build()
+                val downloader = LiteSnapshotDownloader(dlClient)
+                val downloadDir = File(cacheDir, "snapshot-dl")
+
+                suspend fun fetchAsset(asset: SnapshotManifest): File {
+                    val url = SnapshotSource.urlFor(base, appVersionName(), asset.file)
+                    appendEngineNote("[${now()}] [lite] 下载资产: $url")
+                    return downloader.download(url, asset, downloadDir) { rb, tb ->
+                        state.value = EngineState.Installing(InstallProgress.Verifying(rb, tb))
+                    }.also { downloaded += it }
+                }
+
+                state.value = EngineState.Installing(InstallProgress.Verifying(0, manifest.size))
+                rootfsFile = fetchAsset(manifest)
+                val engineManifest = manifest.copy(
+                    file = engineFileName,
+                    sha256 = engineSha256,
+                    size = manifest.engineSize,
+                )
+                state.value = EngineState.Installing(InstallProgress.Verifying(0, manifest.engineSize))
+                val engineArchiveFile = fetchAsset(engineManifest)
+                openRootfs = SnapshotInstaller.fromDownload(rootfsFile)
+                openEngineArchive = SnapshotInstaller.fromDownload(engineArchiveFile)
+            }
+
             installer.install(
-                openStream = SnapshotInstaller.fromAssets(this@EngineService, SNAPSHOT_ASSET),
-                totalBytes = -1, manifest = manifest,
-            ) { state.value = EngineState.Installing(it) }
-            return
+                openStream = openRootfs,
+                totalBytes = rootfsFile?.length() ?: -1L,
+                manifest = manifest,
+                beforeCommit = { stagingRoot ->
+                    // The old rootfs remains untouched until both the rootfs tar and the
+                    // separately checksummed official engine binary are installed.
+                    OpenCodeBinaryInstaller.install(stagingRoot, openEngineArchive, engineSha256)
+                },
+                onProgress = { state.value = EngineState.Installing(it) },
+            )
+        } finally {
+            downloaded.forEach { runCatching { it.delete() } }
         }
-        // lite: 下载 → 校验 → 安装
-        state.value = EngineState.Installing(InstallProgress.Verifying(0, -1))
-        val base = Settings.snapshotMirror(this).ifBlank { SnapshotSource.DEFAULT_BASE }
-        val url = SnapshotSource.urlFor(base, appVersionName(), manifest.file)
-        appendEngineNote("[${now()}] [lite] 下载快照: $url (snapshot=${manifest.snapshotVersion})")
-        val dlClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS) // 大文件下载: 不设读超时
-            .build()
-        val file = LiteSnapshotDownloader(dlClient).download(
-            url = url,
-            manifest = manifest,
-            destDir = File(cacheDir, "snapshot-dl"),
-        ) { rb, tb -> state.value = EngineState.Installing(InstallProgress.Verifying(rb, tb)) }
-        installer.install(
-            openStream = SnapshotInstaller.fromDownload(file),
-            totalBytes = file.length(), manifest = manifest,
-        ) { state.value = EngineState.Installing(it) }
-        runCatching { file.delete() } // 解压完成后压缩包无保留价值
     }
 
     /** App versionName(拼 lite 下载 tag 用; 发布时 tag = v{versionName}) */
@@ -404,6 +521,7 @@ class EngineService : Service() {
     private suspend fun superviseEngine(initialMode: ExecMode) {
         var mode = initialMode
         var l2 = L2State.NONE
+        var qemuDiagnosticAttempted = false
         var backoffMs = BACKOFF_INITIAL_MS
         val failureTimes = ArrayDeque<Long>()   // D8: 10 分钟滑动窗失败时间戳
 
@@ -414,12 +532,13 @@ class EngineService : Service() {
             recordAttempt(mode)
 
             state.value = EngineState.Starting(mode, currentPort)
-            val proc = startEngineProcess(mode, currentPort)
+            val traceQemu = mode == ExecMode.QEMU && qemuDiagnosticAttempted
+            val proc = startEngineProcess(mode, currentPort, traceQemu)
             engineProcess = proc
-            pumpEngineLog(proc, mode, currentPort)
+            val logPump = pumpEngineLog(proc, mode, currentPort)
 
             var wasReady = false
-            val version = awaitHealthy()
+            val version = awaitHealthy(proc)
             if (version != null) {
                 wasReady = true
                 warnVersionDrift(version)
@@ -435,7 +554,24 @@ class EngineService : Service() {
                 state.value = EngineState.Starting(mode, currentPort)
                 appendEngineNote("[${now()}] 引擎进程意外退出(exit=${runCatching { proc.exitValue() }.getOrDefault("?")}) → 守护重启")
             }
-            if (!wasReady) killQuietly(proc)
+            if (!wasReady) {
+                killQuietly(proc)
+                // Drain stdout/stderr before creating a failure report or retrying;
+                // otherwise the final QEMU -strace lines can be lost to a race.
+                runCatching { logPump.join() }
+            }
+
+            // 首轮 QEMU 仍失败时，只追加一次带 -strace 的诊断重试。
+            // trace 结果写入 engine.log，成功后不启用 syscall trace，避免长期性能开销。
+            if (!wasReady && mode == ExecMode.QEMU && !qemuDiagnosticAttempted) {
+                qemuDiagnosticAttempted = true
+                appendEngineNote("[${now()}] [qemu-diagnostic] 首轮 QEMU 未就绪，启动一次 -strace 诊断重试")
+                continue
+            }
+            if (!wasReady && mode == ExecMode.QEMU && qemuDiagnosticAttempted) {
+                fail("QEMU 诊断重试仍失败", buildDiagnostics(mode))
+                return
+            }
 
             // —— 失败处理 ①: L2 启动自愈(P1 §3.2) ——
             // 触发条件: 健康检查 60s 超时(进程存活或退出, wasReady=false 覆盖两者)、
@@ -481,33 +617,45 @@ class EngineService : Service() {
 
     // ── 引擎进程与健康检查 ───────────────────────────────────────
 
-    /** 拉起 proot 子进程; PROOT_TMP_DIR 为宿主侧环境变量(P2b §5-3), 不进 guest */
-    private fun startEngineProcess(mode: ExecMode, port: Int): Process =
-        ProcessBuilder(buildProotCommand(mode, port))
+    /** 拉起 proot 子进程; PROOT_LOADER 与 PROOT_TMP_DIR 都是宿主侧环境变量，不进 guest */
+    private fun startEngineProcess(mode: ExecMode, port: Int, traceQemu: Boolean = false): Process =
+        ProcessBuilder(buildProotCommand(mode, port, traceQemu))
             .redirectErrorStream(true)
-            .apply { environment()["PROOT_TMP_DIR"] = prootTmpDir.absolutePath }
+            .apply {
+                // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
+                // the only app-owned directory Android permits to exec under W^X.
+                val processEnvironment = environment()
+                // Do not inherit a stale force-foreign toggle into DIRECT mode.
+                processEnvironment.remove("PROOT_FORCE_FOREIGN_BINARY")
+                processEnvironment.putAll(
+                    prootRuntimeEnvironment(nativeDir, prootTmpDir.absolutePath, mode)
+                )
+            }
             .start()
 
     /**
-     * 轮询 /global/health(opencode 官方就绪端点, P1 §3.4/§3.6):
-     * 指数退避 300ms 起、上限 2s, 总超时 60s; 超时返回 null 触发 L2/D8 失败处理。
-     * 请求携带 Basic Auth(用户名固定 opencode, P1 §3.4)。
+     * 轮询 V2 GET /api/info (V1 /api/info 已移除):
+     * V2 返回 JSON server info，其中 version 用于判断服务就绪。
+     * 指数退避 300ms 起、上限 2s，总超时 60s；请求使用固定用户名 opencode 的 Basic Auth。
      */
-    private suspend fun awaitHealthy(): String? {
+    private suspend fun awaitHealthy(process: Process): String? {
         var gap = HEALTH_INTERVAL_MIN_MS
         val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            if (!process.isAlive) {
+                val exit = runCatching { process.exitValue().toString() }.getOrDefault("?")
+                appendEngineNote("[${now()}] [health] 引擎进程在 /api/info 就绪前退出(exit=$exit)，结束健康检查")
+                return null
+            }
             runCatching {
                 http.newCall(
                     Request.Builder()
-                        .url("http://127.0.0.1:$currentPort/global/health")
+                        .url(OpenCodeV2.infoUrl("http://127.0.0.1:$currentPort"))
                         .header("Authorization", Credentials.basic("opencode", enginePassword))
                         .build()
                 ).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                            ?.let { return it }
+                        OpenCodeV2.parseVersion(resp.body?.string().orEmpty())?.let { return it }
                     }
                 }
             }
@@ -528,7 +676,7 @@ class EngineService : Service() {
      *          两库均 NEEDED=0 静态产物, 无需 LD_LIBRARY_PATH)
      * 安全: serve 仅绑 127.0.0.1, 绝不暴露局域网(P1 §3.4/注意事项)。
      */
-    fun buildProotCommand(mode: ExecMode, port: Int): List<String> {
+    fun buildProotCommand(mode: ExecMode, port: Int, traceQemu: Boolean = false): List<String> {
         val proot = "$nativeDir/libproot.so"
         val qemu = "$nativeDir/libqemu_aarch64.so"
         // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
@@ -540,14 +688,38 @@ class EngineService : Service() {
             "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
             "HTTPS_PROXY=${Settings.proxy(this)}",
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
-            "OPENCODE_SERVER_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
+            "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
-        // bind 挂载清单: 顺序无关但内容定死(P1 §3.5 C5)
-        val binds = listOf(
-            "-b", "/dev", "-b", "/proc", "-b", "/sys",                                  // 原样
-            "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",             // 工作区
-            "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",   // oc-auth 注入点
+        // Shared Android storage is mounted only when the user granted the system access permission.
+        val storageRoot = android.os.Environment.getExternalStorageDirectory()
+        val sharedStorageGranted = hasSharedStorageAccess(
+            apiLevel = Build.VERSION.SDK_INT,
+            hasAllFilesAccess = { android.os.Environment.isExternalStorageManager() },
+            canReadExternalStorage = {
+                checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+            canWriteExternalStorage = {
+                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+        ) && storageRoot.isDirectory && storageRoot.canRead()
+        // bind mount list: only include /sdcard if permission is granted.
+        val binds = mutableListOf(
+            "-b", "/dev", "-b", "/proc", "-b", "/sys",
+            "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
+            "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
+        if (sharedStorageGranted) {
+            binds.addAll(listOf("-b", "${storageRoot.absolutePath}:/sdcard"))
+            // Create guest convenience link /root/sdcard -> /sdcard.
+            runCatching {
+                val link = File(rootfs, "root/sdcard")
+                link.parentFile?.mkdirs()
+                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
+                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+            }
+        }
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
@@ -557,8 +729,11 @@ class EngineService : Service() {
             ExecMode.DIRECT -> listOf(proot, "--kill-on-exit", "-0", "-w", "/root",
                 "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray())
             // -q 位置契约: 插在 -w /root 之后(P1 §3.6 模板原样)
-            ExecMode.QEMU -> listOf(proot, "--kill-on-exit", "-0", "-w", "/root", "-q", qemu,
-                "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray())
+            ExecMode.QEMU -> listOf(
+                proot, "--kill-on-exit", "-0", "-w", "/root",
+                "-q", if (traceQemu) "$qemu -strace" else qemu,
+                "-r", rootfs.absolutePath, *binds.toTypedArray(), *guest.toTypedArray(),
+            )
         }
     }
 
@@ -577,7 +752,7 @@ class EngineService : Service() {
         authDir.mkdirs()
         val auth = File(authDir, "auth.json")
         auth.writeText(Settings.authJson(this))
-        File(authDir, "opencode.json").writeText("""{"autoupdate": false, "share": "disabled"}""")
+        File(authDir, "opencode.json").writeText("""{"update": "disable", "share": "disabled"}""")
         restrictOwner600(auth) // P1 §3.5: auth.json 权限 600
     }
 
@@ -596,36 +771,25 @@ class EngineService : Service() {
 
     // ── 引擎日志(L2 读尾部判定; FAILED 诊断引用; 口令永不落日志) ──
 
-    /** 引擎 stdout/stderr → engine.log(追加模式, 各轮以分隔行隔开; 上限 5MB 截断保留尾部) */
-    private fun pumpEngineLog(proc: Process, mode: ExecMode, port: Int) {
+    /** 引擎 stdout/stderr → engine.log；运行期间持续限制文件体积，并保留最近日志尾部。 */
+    private fun pumpEngineLog(proc: Process, mode: ExecMode, port: Int): Job =
         scope.launch(Dispatchers.IO) {
             try {
-                val log = File(filesDir, "engine.log")
-                rotateIfNeeded(log)
+                engineLog.trimIfNeeded()
                 appendEngineNote("──── [${now()}] attempt mode=$mode port=$port (Basic Auth 口令不记录) ────")
-                proc.inputStream.buffered().use { src ->
-                    FileOutputStream(log, true).buffered().use { dst -> src.copyTo(dst) }
+                proc.inputStream.buffered(64 * 1024).use { src ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = src.read(buffer)
+                        if (count < 0) break
+                        engineLog.append(buffer, count)
+                    }
                 }
             } catch (_: Exception) { /* 流随进程退出关闭, 正常路径 */ }
         }
-    }
 
     private fun appendEngineNote(line: String) {
-        runCatching { File(filesDir, "engine.log").appendText(line + "\n") }
-    }
-
-    /** 日志滚动: 超过 5MB 截断保留尾部一半(UTF-8 边界可能截半字符, 对诊断无碍) */
-    private fun rotateIfNeeded(log: File) {
-        runCatching {
-            val len = log.length()
-            if (len <= LOG_CAP_BYTES) return
-            val keep = (LOG_CAP_BYTES / 2).toInt()
-            RandomAccessFile(log, "r").use { raf ->
-                raf.seek(len - keep)
-                val tail = ByteArray(keep); raf.readFully(tail)
-                log.writeText(String(tail, Charsets.UTF_8))
-            }
-        }
+        runCatching { engineLog.appendLine(line) }
     }
 
     /** 读 engine.log 尾部 n 字节(L2 自愈读 4KB, P1 §3.2) */
@@ -658,7 +822,8 @@ class EngineService : Service() {
         appendLine("设备     : ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
         appendLine("PageSize : ${hostPageSize()} 字节 (宿主侧, 等效 getconf PAGESIZE)")
         appendLine("最近 L1 探测: ${ExecCompat.readDiag(filesDir).trim().lineSequence().lastOrNull().orEmpty()}")
-        appendLine(".exec-mode 缓存存在: ${File(filesDir, ".exec-mode").exists()}")
+        appendLine(".exec-mode-v2 缓存存在: ${File(filesDir, ".exec-mode-v2").exists()}")
+        appendLine("旧 .exec-mode 缓存已清除: ${!File(filesDir, ".exec-mode").exists()}")
         appendLine("ExecMode 尝试历史:")
         attemptHistory.forEach { appendLine("  · $it") }
         appendLine("──── engine.log 尾部 ${L2_LOG_TAIL_BYTES}B ────")
@@ -685,6 +850,37 @@ class EngineService : Service() {
         }.getOrDefault("unknown")
     }
 
+    /**
+     * 运行期 QEMU 宿主二进制自检。该测试不经过 PRoot，也不启动 guest：
+     * --version 失败表示 APK 内的 QEMU 本身无法在 Android 宿主执行；
+     * 成功后再由 PRoot + -strace 诊断 guest 执行阶段。
+     */
+    private fun probeQemuHostBinary(): String? {
+        val qemu = File(nativeDir, "libqemu_aarch64.so")
+        if (!qemu.isFile || !qemu.canExecute()) {
+            return "QEMU 文件不存在或不可执行: ${qemu.absolutePath}; " +
+                "exists=${qemu.exists()}, canRead=${qemu.canRead()}, canExecute=${qemu.canExecute()}"
+        }
+        val process = runCatching {
+            ProcessBuilder(qemu.absolutePath, "--version")
+                .redirectErrorStream(true)
+                .start()
+        }.getOrElse {
+            return "无法启动 QEMU --version: ${it.stackTraceToString()}"
+        }
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            appendEngineNote("[${now()}] [qemu-preflight] --version timeout after 5s")
+            return "QEMU 宿主程序 --version 运行超过 5 秒，已终止"
+        }
+        val output = runCatching { process.inputStream.bufferedReader().readText().trim() }
+            .getOrDefault("(无法读取输出)")
+            .take(2_000)
+        val exit = process.exitValue()
+        appendEngineNote("[${now()}] [qemu-preflight] exit=$exit output=${output.replace('\n', ' ')}")
+        return if (exit == 0) null else "QEMU 宿主程序 --version 退出码=$exit\n$output"
+    }
+
     private fun recordAttempt(mode: ExecMode) {
         attemptHistory.add("[${now()}] mode=$mode port=$currentPort")
         if (attemptHistory.size > 16) attemptHistory.removeAt(0)
@@ -698,13 +894,17 @@ class EngineService : Service() {
             }
         }.getOrNull() ?: return
         if (!healthVersion.startsWith(expected)) {
-            appendEngineNote("[${now()}] [warn] /global/health version=$healthVersion 与快照 ocVersion=$expected 前缀不一致(P1 §3.1)")
+            appendEngineNote("[${now()}] [warn] /api/info version=$healthVersion 与快照 ocVersion=$expected 前缀不一致(P1 §3.1)")
         }
     }
 
     // ── 停止/前台/保活/工具函数 ──────────────────────────────────
 
     private fun stopEngine(reason: String) {
+        if (updateInProgress) {
+            appendEngineNote("[${now()}] [stop] 忽略停止请求：OpenCode CLI 更新中")
+            return
+        }
         appendEngineNote("[${now()}] [stop] $reason")
         killQuietly(engineProcess)
         engineProcess = null
@@ -715,6 +915,117 @@ class EngineService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
 
+    /**
+     * Replace the standalone CLI while retaining the previous executable until the new server
+     * passes the same authenticated /api/info health check used by normal startup.
+     */
+    private fun updateOpenCode(intent: Intent?) {
+        if (updateJob?.isActive == true) return
+        val release = runCatching {
+            OpenCodeRelease(
+                version = intent?.getStringExtra(EXTRA_UPDATE_VERSION).orEmpty(),
+                downloadUrl = intent?.getStringExtra(EXTRA_UPDATE_URL).orEmpty(),
+                sha256 = intent?.getStringExtra(EXTRA_UPDATE_SHA256).orEmpty(),
+                size = intent?.getLongExtra(EXTRA_UPDATE_SIZE, -1L) ?: -1L,
+            ).also(OpenCodeReleaseCatalog::validate)
+        }.getOrElse {
+            EngineBus.updateState.value = OpenCodeUpdateState.Failed(it.message ?: "更新版本信息无效")
+            return
+        }
+        if (state.value !is EngineState.Ready || engineJob?.isActive != true) {
+            EngineBus.updateState.value = OpenCodeUpdateState.Failed("请先启动并连接 Ubuntu 本地引擎，再执行 CLI 更新")
+            return
+        }
+
+        updateInProgress = true
+        startAsForeground()
+        updateJob = scope.launch {
+            val wasRunning = engineJob?.isActive == true
+            var archive: File? = null
+            var backup: File? = null
+            try {
+                appendEngineNote("[${now()}] [update] 开始更新 OpenCode CLI: ${release.version}")
+                killQuietly(engineProcess)
+                engineProcess = null
+                engineJob?.cancel()
+                engineJob = null
+                releaseWakeLock()
+                state.value = EngineState.Stopped
+
+                val updater = OpenCodeReleaseUpdater()
+                val downloadedArchive = updater.download(release, cacheDir) { readBytes, totalBytes ->
+                    EngineBus.updateState.value = OpenCodeUpdateState.Downloading(readBytes, totalBytes)
+                }
+                archive = downloadedArchive
+                EngineBus.updateState.value = OpenCodeUpdateState.Installing
+                backup = OpenCodeBinaryInstaller.install(
+                    rootfs = rootfs,
+                    openStream = { downloadedArchive.inputStream() },
+                    expectedSha256 = release.sha256,
+                    retainPrevious = true,
+                ) ?: throw IllegalStateException("当前 CLI 备份不存在，拒绝无回滚更新")
+                pendingUpdateBackup = backup
+                archive.delete()
+                archive = null
+
+                EngineBus.updateState.value = OpenCodeUpdateState.Restarting
+                engineJob = scope.launch { bootSequence() }
+                val restarted = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
+                    state.first { it is EngineState.Ready || it is EngineState.Failed }
+                }
+                val ready = restarted as? EngineState.Ready
+                if (ready == null ||
+                    compareSemver(ready.ocVersion.removePrefix("v"), release.version) != 0
+                ) {
+                    throw IllegalStateException(
+                        "新版本未通过 /api/info 健康检查或版本不匹配: ${restarted ?: "等待超时"}"
+                    )
+                }
+
+                OpenCodeBinaryInstaller.commitPrevious(backup)
+                pendingUpdateBackup = null
+                EngineBus.updateState.value = OpenCodeUpdateState.Completed(ready.ocVersion)
+                appendEngineNote("[${now()}] [update] OpenCode CLI 更新完成并通过 /api/info: ${ready.ocVersion}")
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                engineJob?.cancel()
+                killQuietly(engineProcess)
+                engineProcess = null
+                releaseWakeLock()
+                var recovery = "未能自动恢复旧引擎"
+                if (backup != null && backup.exists()) {
+                    runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
+                        .onSuccess { pendingUpdateBackup = null; recovery = "已回滚到旧 CLI" }
+                        .onFailure { recovery = "CLI 回滚失败: ${it.message}" }
+                }
+                if (wasRunning && pendingUpdateBackup == null) {
+                    state.value = EngineState.Stopped
+                    engineJob = scope.launch { bootSequence() }
+                    val restored = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
+                        state.first { it is EngineState.Ready || it is EngineState.Failed }
+                    }
+                    recovery += if (restored is EngineState.Ready) {
+                        "，旧版本服务已恢复(${restored.ocVersion})"
+                    } else {
+                        "，旧版本服务恢复失败"
+                    }
+                }
+                val message = "${error.message ?: error.javaClass.simpleName}；$recovery"
+                appendEngineNote("[${now()}] [update] FAILED: $message")
+                EngineBus.updateState.value = OpenCodeUpdateState.Failed(message)
+            } finally {
+                archive?.delete()
+                updateInProgress = false
+                if (state.value is EngineState.Failed) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    startAsForeground()
+                }
+            }
+        }
+    }
+
     /** FAILED 终态: 状态广播 + 诊断报告落盘(engine-diagnostics.txt) + 通知栏入口(P1 §3.2) */
     private fun fail(title: String, detail: String) {
         appendEngineNote("[${now()}] [FAILED] $title")
@@ -723,9 +1034,11 @@ class EngineService : Service() {
         notifyFailed(title)
         // [P1-4 修复] 原实现只 stopForeground 不 stopSelf, 服务降级为常驻 started service
         // 不被回收(scope 与 OkHttpClient 一直存活)。对比 stopEngine() 是有 stopSelf 的。
-        runCatching {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (!updateInProgress) {
+            runCatching {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -734,8 +1047,11 @@ class EngineService : Service() {
         val n = NotificationCompat.Builder(this, CHANNEL_ENGINE)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("OpenCode 引擎运行中")
-            .setContentText(if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu 快照引擎"
-                            else "Ubuntu 快照引擎启动中")
+            .setContentText(
+                if (updateInProgress) "正在更新 OpenCode CLI…"
+                else if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu 快照引擎"
+                else "Ubuntu 快照引擎启动中"
+            )
             .setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, mainActivityIntent(),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -794,7 +1110,7 @@ class EngineService : Service() {
     }
 
     /**
-     * 端口分配: 4096..4160 内以 ServerSocket 探测首个空闲口(P1 §3.6 定稿范围)。
+     * 端口分配: 49375..49435 内以 ServerSocket 探测首个空闲口(P1 §3.6 定稿范围)。
      * 探测与占用存在 TOCTOU 竞态 — P1 §7-5 已定稿接受(绑定失败由健康检查超时兜底), 仅记录不修。
      */
     private fun allocatePort(): Int =
@@ -808,7 +1124,7 @@ class EngineService : Service() {
     private fun randomToken(len: Int): String =
         SecureRandom().let { r -> CharArray(len) { HEX[r.nextInt(16)] } }.concatToString()
 
-    /** 清 PROOT_TMP_DIR(P2b §5-3: 破除 loader 提取残留导致的异常态), L2 自愈处置 1b */
+    /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
         runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
     }
@@ -822,19 +1138,33 @@ class EngineService : Service() {
     private fun now(): String = java.time.LocalDateTime.now().withNano(0).toString()
 
     /** full/lite 内置 manifest 读取; schemaVersion!=1 按 P1 §3.1 拒绝(提示升级 App) */
+    /** full/lite 内置 manifest 读取; split-asset schema v2 必须完整。 */
     private fun readBundledManifest(): SnapshotManifest? = runCatching {
         val raw = assets.open("snapshot/manifest.json").bufferedReader().readText()
-        fun s(k: String) = Regex("\"$k\"\\s*:\\s*\"([^\"]+)\"").find(raw)!!.groupValues[1]
-        val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)").find(raw)
-            ?.groupValues?.get(1)?.toIntOrNull()
-        if (schema != 1) throw IllegalStateException("manifest schemaVersion=$schema, 需要升级 App")
-        // file 字段(C1 定稿)用于 lite 下载; 缺失时回落默认名(向后兼容旧 manifest)
-        val fileName = Regex("\"file\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
-            ?: "oc-ubuntu-arm64.tar.gz"
-        // minAppVersion(C1 定稿): 快照要求的最低 App 版本; 缺失回落空串(不校验)
-        val minApp = Regex("\"minAppVersion\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1) ?: ""
-        SnapshotManifest(s("snapshotVersion"), s("ocVersion"), s("sha256"),
-            Regex("\"size\"\\s*:\\s*(\\d+)").find(raw)!!.groupValues[1].toLong(), fileName, minApp)
+        fun stringField(key: String): String =
+            Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"([^\"]+)\"")
+                .find(raw)?.groupValues?.get(1)
+                ?: throw IllegalStateException("manifest 缺少字段: $key")
+        fun longField(key: String): Long =
+            Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*(\\d+)")
+                .find(raw)?.groupValues?.get(1)?.toLong()
+                ?: throw IllegalStateException("manifest 缺少或无效字段: $key")
+
+        val schema = Regex("\"schemaVersion\"\\s*:\\s*(\\d+)")
+            .find(raw)?.groupValues?.get(1)?.toIntOrNull()
+        require(schema == 2) { "manifest schemaVersion=$schema, 需要 split-asset V2 版本" }
+
+        SnapshotManifest(
+            snapshotVersion = stringField("snapshotVersion"),
+            ocVersion = stringField("ocVersion"),
+            sha256 = stringField("sha256"),
+            size = longField("size"),
+            file = stringField("file"),
+            minAppVersion = stringField("minAppVersion"),
+            engineFile = stringField("engineFile"),
+            engineSha256 = stringField("engineSha256"),
+            engineSize = longField("engineSize"),
+        )
     }.getOrNull()
 
     // ── 冻结参数与常量(出处见行内注释) ──────────────────────────
@@ -845,23 +1175,30 @@ class EngineService : Service() {
         private const val NOTIFY_ID_FAILED = 1002
         const val ACTION_START = "dev.opencode.mobile.engine.START"
         const val ACTION_STOP = "dev.opencode.mobile.engine.STOP"
+        const val ACTION_UPDATE_ENGINE = "dev.opencode.mobile.engine.UPDATE"
+        private const val EXTRA_UPDATE_VERSION = "update_version"
+        private const val EXTRA_UPDATE_URL = "update_url"
+        private const val EXTRA_UPDATE_SHA256 = "update_sha256"
+        private const val EXTRA_UPDATE_SIZE = "update_size"
 
         private const val MAIN_ACTIVITY = "dev.opencode.mobile.ui.MainActivity"   // ui-layer 落点
         // full 变体资产路径。⚠ 不能以 .gz 结尾: AAPT2 会把 .gz 资产自动解压并去掉后缀
         // (打包成 oc-ubuntu-arm64.tar, 402MB 未压缩) → assets.open 找不到原名 → 误回退
         // 到 lite 网络下载而失败。故内嵌资产用 .tgz 命名(AAPT 不改动)。见 KNOWN_BUGS G-8。
         private const val SNAPSHOT_ASSET = "snapshot/oc-ubuntu-arm64.tgz"
+        private const val ENGINE_ASSET = "snapshot/opencode-linux-arm64.tgz"
         private const val WAKELOCK_TAG = "opencode:engine"
         private const val HEX = "0123456789abcdef"                                // 小写 hex 字符池
 
         // P1 §3.6: 端口探测范围(定稿)
-        private const val PORT_MIN = 4096
-        private const val PORT_MAX = 4160
+        private const val PORT_MIN = OpenCodeV2.PORT_RANGE_START
+        private const val PORT_MAX = OpenCodeV2.PORT_RANGE_END
 
         // P1 §3.6: 健康检查参数(定稿)
         private const val HEALTH_TIMEOUT_MS = 60_000L
         private const val HEALTH_INTERVAL_MIN_MS = 300L
         private const val HEALTH_INTERVAL_MAX_MS = 2_000L
+        private const val UPDATE_RESTART_GRACE_MS = 20_000L
 
         // P1 D8: 崩溃守护退避与失败窗口(冻结参数)
         private const val BACKOFF_INITIAL_MS = 30_000L
@@ -877,5 +1214,13 @@ class EngineService : Service() {
             Intent(c, EngineService::class.java).setAction(ACTION_START))
         fun stop(c: Context) = c.startService(
             Intent(c, EngineService::class.java).setAction(ACTION_STOP))
+
+        fun update(c: Context, release: OpenCodeRelease) = c.startForegroundService(
+            Intent(c, EngineService::class.java)
+                .setAction(ACTION_UPDATE_ENGINE)
+                .putExtra(EXTRA_UPDATE_VERSION, release.version)
+                .putExtra(EXTRA_UPDATE_URL, release.downloadUrl)
+                .putExtra(EXTRA_UPDATE_SHA256, release.sha256)
+                .putExtra(EXTRA_UPDATE_SIZE, release.size))
     }
 }

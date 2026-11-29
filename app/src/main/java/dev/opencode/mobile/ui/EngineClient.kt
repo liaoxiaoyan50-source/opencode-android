@@ -1,5 +1,5 @@
 /**
- * EngineClient.kt — REST + SSE 统一客户端（Ubuntu 本地 / None 远程共用，唯一差异是构造参数）
+ * EngineClient.kt — V2 服务探测/配对客户端；保留的原生 V1 REST/SSE 实现当前不接入主 UI
  *
  * 设计思路（契约出处见行内注释）:
  *   1. 双模式共用: baseUrl 由调用方给定 —— Ubuntu 模式 = EngineHandle.baseUrl(http://127.0.0.1:{port}),
@@ -18,6 +18,7 @@
 package dev.opencode.mobile.ui
 
 import android.util.Log
+import dev.opencode.mobile.engine.OpenCodeV2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -317,7 +318,7 @@ class EngineClient(
     private val auth = Interceptor { chain ->
         chain.proceed(
             chain.request().newBuilder()
-                .header("Authorization", Credentials.basic(username, password))
+                .header("Authorization", Credentials.basic("opencode", password))
                 .build()
         )
     }
@@ -392,8 +393,34 @@ class EngineClient(
 
     // ── REST 端点(路径 = P1 §3.4 冻结清单) ──
 
-    /** /global/health: 状态卡自检 + None 模式连通测试(P1 §3.4 / M2-3) */
-    suspend fun health(): ApiResult<JSONObject> = callJson("GET", "/global/health", null)
+    /** V2 GET /api/info: 服务就绪自检 + None 模式连通测试。 */
+    suspend fun health(): ApiResult<JSONObject> = callJson("GET", OpenCodeV2.INFO_PATH, null)
+
+    /**
+     * Create a one-time V2 browser pairing code.
+     * server.pair has no request body in the V2 OpenAPI contract, so bypass the
+     * legacy /doc-driven JSON body builder and send an empty POST with Basic Auth.
+     */
+    suspend fun createPairingCode(): ApiResult<JSONObject> = try {
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/pair")
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+            http.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    ApiResult.Ok(JSONObject(text), response.code)
+                } else {
+                    ApiResult.Err(response.code, text.ifBlank { "HTTP ${response.code}" })
+                }
+            }
+        }
+    } catch (error: IOException) {
+        ApiResult.Network(error.message ?: "网络错误")
+    } catch (error: Exception) {
+        ApiResult.Err(-1, error.message ?: "配对码解析失败")
+    }
 
     suspend fun listSessions(): ApiResult<JSONArray> = callArray("GET", "/session")
 

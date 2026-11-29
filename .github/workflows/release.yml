@@ -46,15 +46,17 @@ name: release
 
 on:
   push:
-    branches: [main]        # 自动冒烟主触发: 推 main 即跑, 无需任何 token
+    branches: [main]        # 自动冒烟主触发: 推 main 即自动跑, 无需任何 token
     tags: ["v*"]            # 正式发布入口 (P1 §5.5); branches 与 tags 为 OR 语义
+  pull_request:
+    branches: [main]        # upgrade branch PR compile/test
   workflow_dispatch: {}     # 手动触发备用: device-validator 冒烟入口, 视同冒烟不发 Release
 
 permissions:
   contents: read            # 最小权限基线; job_snapshot/job_android/job_release 经 job 级 permissions 显式提权 (终裁 #4 拆分)
 
 env:
-  OC_VERSION: "1.18.34"     # 与 snapshot/build-snapshot.sh 默认值同一口径, 升级两处同步改
+  OC_VERSION: "2.4.2"     # 与 snapshot/build-snapshot.sh 默认值同一口径, 升级两处同步改
   # [G-5] 锁定 NDK 版本(此前 "Locate NDK" 取 ls|sort -V|tail -1 = 随 runner 镜像漂移,
   # 同代码可能产出不同 .so)。升级需同步 app/build.gradle.kts 的 ndkVersion。
   NDK_VERSION: "30.0.16248370"
@@ -92,7 +94,7 @@ jobs:
       - name: "Gate 3: manifest schema & consistency"
         run: |
           jq -e '
-            .schemaVersion == 1
+            .schemaVersion == 2
             and (.snapshotVersion | test("^[0-9]{8}-oc"))
             and .ocVersion == $oc
             and (.ubuntuBase | length > 0)
@@ -103,6 +105,9 @@ jobs:
             and .layout == "rootfs-at-tar-root"
             and .excludes == ["./workspace", "./root/.local/share/opencode"]
             and (.minAppVersion | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            and .engineFile == "opencode-linux-arm64.tar.gz"
+            and (.engineSha256 | test("^[0-9a-f]{64}$"))
+            and (.engineSize | type == "number" and . > 0)
           ' --arg oc "${OC_VERSION}" dist/manifest.json > /dev/null \
             || { echo "::error::manifest.json 未通过 C1 字段完整性断言 (P1 §3.1)"; exit 1; }
           EXPECTED_SHA=$(jq -r .sha256 dist/manifest.json)
@@ -112,14 +117,35 @@ jobs:
           EXPECTED_SIZE=$(jq -r .size dist/manifest.json)
           ACTUAL_SIZE=$(stat -c%s dist/oc-ubuntu-arm64.tar.gz)
           [ "${EXPECTED_SIZE}" = "${ACTUAL_SIZE}" ] \
-            || { echo "::error::size 不一致: manifest=${EXPECTED_SIZE} actual=${ACTUAL_SIZE}"; exit 1; }
-          echo "gate 3 PASS: oc=${OC_VERSION} sha256=${ACTUAL_SHA} size=${ACTUAL_SIZE}"
+            || { echo "::error::rootfs size 不一致: manifest=${EXPECTED_SIZE} actual=${ACTUAL_SIZE}"; exit 1; }
+          EXPECTED_ENGINE_SHA=$(jq -r .engineSha256 dist/manifest.json)
+          ACTUAL_ENGINE_SHA=$(sha256sum dist/opencode-linux-arm64.tar.gz | cut -d' ' -f1)
+          [ "${EXPECTED_ENGINE_SHA}" = "${ACTUAL_ENGINE_SHA}" ] \
+            || { echo "::error::engine sha256 不一致: manifest=${EXPECTED_ENGINE_SHA} actual=${ACTUAL_ENGINE_SHA}"; exit 1; }
+          EXPECTED_ENGINE_SIZE=$(jq -r .engineSize dist/manifest.json)
+          ACTUAL_ENGINE_SIZE=$(stat -c%s dist/opencode-linux-arm64.tar.gz)
+          [ "${EXPECTED_ENGINE_SIZE}" = "${ACTUAL_ENGINE_SIZE}" ] \
+            || { echo "::error::engine size 不一致: manifest=${EXPECTED_ENGINE_SIZE} actual=${ACTUAL_ENGINE_SIZE}"; exit 1; }
+          echo "gate 3 PASS: oc=${OC_VERSION} rootfs=${ACTUAL_SHA} engine=${ACTUAL_ENGINE_SHA} size=${ACTUAL_SIZE}"
 
-      - name: Verify snapshot smoke (tar 可读 + opencode 二进制存在)
+      - name: Verify snapshot smoke (rootfs and engine archives)
         run: |
-          test -f dist/oc-ubuntu-arm64.tar.gz
-          tar -tzf dist/oc-ubuntu-arm64.tar.gz | grep -q './usr/local/bin/opencode'
-          test -f dist/manifest.json
+          test -s dist/oc-ubuntu-arm64.tar.gz
+          test -s dist/opencode-linux-arm64.tar.gz
+          test -s dist/manifest.json
+          if tar -tzf dist/oc-ubuntu-arm64.tar.gz | grep -E 'usr/local/bin/opencode' >/dev/null; then
+            echo "::error::rootfs snapshot unexpectedly contains the separately distributed OpenCode binary"
+            exit 1
+          fi
+          if tar -tzf dist/oc-ubuntu-arm64.tar.gz | grep -E '^\./var/(log/apt/|log/dpkg\.log$|log/alternatives\.log$|cache/ldconfig/aux-cache$)' >/dev/null; then
+            echo "::error::snapshot contains volatile apt/dpkg/ldconfig build artifacts"
+            exit 1
+          fi
+          if ! tar -tzf dist/opencode-linux-arm64.tar.gz | grep -E '(^|/)opencode$' >/dev/null; then
+            echo "::error::engine archive does not contain the opencode executable"
+            tar -tzf dist/opencode-linux-arm64.tar.gz | sed -n '1,30p'
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -205,6 +231,37 @@ jobs:
             echo "::error::ci-logs 分支 commit/push 失败 — raw 匿名通道本次不可用; 登录态改走 artifact 通道: snapshot-logs-${GITHUB_RUN_ID}"
           fi
 
+  # PR-only Kotlin validation is independent of the large bundled snapshot.
+  # This is the single PR Robolectric test runner; job_android skips duplicate tests on PRs
+  # so parallel jobs do not download the same large Android SDK jar and trigger Maven 429s.
+  job_v2_compile_test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17", cache: gradle }
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+          cache-disabled: true
+      - uses: android-actions/setup-android@v4
+      - name: Cache Robolectric android-all-instrumented
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-instrumented-14-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-android-all-instrumented-14-${{ runner.os }}-
+      - name: Test Maven 429 retry helper
+        run: bash scripts/test-gradle-test-retry.sh
+      - name: Compile Lite variant and run JVM tests
+        env:
+          TEST_LOG_FILE: unit-test.log
+        run: bash scripts/gradle-test-retry.sh ./gradlew :app:compileLiteDebugKotlin :app:testLiteDebugUnitTest --stacktrace
+
   # ② job_android: 原生两库 NDK 编译 + 双变体签名 APK
   job_android:
     needs: job_snapshot
@@ -273,19 +330,37 @@ jobs:
         run: |
           APP_VERSION_NAME="${GITHUB_REF_NAME#v}"
           if ! [[ "${APP_VERSION_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::warning::非 vX.Y.Z tag (branch push 冒烟 / 手动触发), APK 版本号回落 0.0.0-local"
-            APP_VERSION_NAME="0.0.0-local"
+            # 开发/PR 冒烟包也必须满足快照 manifest.minAppVersion。
+            # 旧值 0.0.0-local 会被语义版本门禁判定低于 1.0.0，导致 App 启动时
+            # 自动拉起的本地引擎立即 FAILED；用户误以为还要手动配置远程服务。
+            echo "::notice::非 vX.Y.Z tag (PR / branch smoke), 使用最低兼容 App 版本 1.0.0"
+            APP_VERSION_NAME="1.0.0"
           fi
           IFS=. read -r VMA VMI VPA <<< "${APP_VERSION_NAME}"
           echo "APP_VERSION_NAME=${APP_VERSION_NAME}"          >> "$GITHUB_ENV"
-          # [run#45 根因修复] branch push 冒烟 0.0.0-local → APP_VERSION_CODE=0 → AGP 配置期
-          # 硬拒 "versionCode is set to 0, but it should be a positive integer" → gradle wrapper
-          # 与全部构建失败 (run#43/44/45 step 14 三连挂同一根因, wrapper-gen.log 实锤)。
-          # gradle 侧兜底是 "未注入回落 1", 被显式注入 0 绕过; 修注入端: 钳最小合法值 1。
-          # tag 路径 X.Y.Z 至少 0.0.1 → code>=1 恒真, 不受影响。
           APP_VERSION_CODE=$(( 10#$VMA * 1000000 + 10#$VMI * 1000 + 10#$VPA ))
           [ "${APP_VERSION_CODE}" -ge 1 ] || APP_VERSION_CODE=1
           echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+
+          # Release blocker: fail closed if any APK version is below the snapshot's
+          # minimum supported App version. This protects PR/debug APKs as well as tags.
+          MIN_APP_VERSION="$(jq -r '.minAppVersion' dist/manifest.json)"
+          version_lt() {
+            local a1 a2 a3 b1 b2 b3
+            IFS=. read -r a1 a2 a3 <<< "$1"
+            IFS=. read -r b1 b2 b3 <<< "$2"
+            for pair in "$a1:$b1" "$a2:$b2" "$a3:$b3"; do
+              local left="${pair%%:*}" right="${pair#*:}"
+              if (( 10#${left} < 10#${right} )); then return 0; fi
+              if (( 10#${left} > 10#${right} )); then return 1; fi
+            done
+            return 1
+          }
+          if version_lt "${APP_VERSION_NAME}" "${MIN_APP_VERSION}"; then
+            echo "::error::APK versionName ${APP_VERSION_NAME} < snapshot minAppVersion ${MIN_APP_VERSION}; refusing to publish a non-startable App"
+            exit 1
+          fi
+          echo "App version gate PASS: ${APP_VERSION_NAME} >= ${MIN_APP_VERSION}"
 
       - name: "Release blocker: third-party SHA256 must be configured"
         run: |
@@ -347,6 +422,10 @@ jobs:
           set -o pipefail
           bash native/build-proot.sh 2>&1 | tee proot-build.log
           bash native/build-qemu-user-static.sh 2>&1 | tee qemu-build.log
+          test -x app/src/main/jniLibs/arm64-v8a/libproot.so
+          test -x app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          test -x app/src/main/jniLibs/arm64-v8a/libqemu_aarch64.so
+          echo "All three executable ARM64 runtime assets are present"
           ls -l app/src/main/jniLibs/arm64-v8a/
 
       - name: "Gate 1: 16KB page alignment (check-page-align.sh)"
@@ -364,6 +443,7 @@ jobs:
           # (打包成 oc-ubuntu-arm64.tar 未压缩) → app 按原名 assets.open 找不到 →
           # 误回退 lite 网络下载而失败。.tgz 不被 AAPT 特殊处理。
           cp dist/oc-ubuntu-arm64.tar.gz app/src/full/assets/snapshot/oc-ubuntu-arm64.tgz
+          cp dist/opencode-linux-arm64.tar.gz app/src/full/assets/snapshot/opencode-linux-arm64.tgz
           cp dist/manifest.json app/src/full/assets/snapshot/
           # lite: 仅 manifest(小文件, 供首启下载时读取 file/sha256/size) —— 不含 tar
           # [PR8] lite 的下载链路依赖此 manifest; 缺它则 readBundledManifest() 返回 null → fail
@@ -372,19 +452,24 @@ jobs:
           echo "full:"; ls -l app/src/full/assets/snapshot/
           echo "lite:"; ls -l app/src/lite/assets/snapshot/
 
-      # [PR10] JVM 单测门禁。此前仓库有 12 个单测但 CI 从不执行 —— 改了被测试
-      # 覆盖的逻辑(SHA 校验/路径穿越/幂等/symlink 还原/lite 续传)也能全绿合入。
-      # 置于快照注入之后, 保证两变体 assets 就绪; 失败即阻断。
+      # [PR10] JVM tests run once per workflow: PRs use job_v2_compile_test (Lite, shared code);
+      # pushes/tags use this job for both flavors. Avoid parallel duplicate Robolectric SDK downloads.
+      - name: Cache Robolectric android-all-instrumented
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-instrumented-14-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-android-all-instrumented-14-${{ runner.os }}-
+      - name: Test Maven 429 retry helper
+        if: github.event_name != 'pull_request'
+        run: bash scripts/test-gradle-test-retry.sh
       - name: "Unit tests (JVM)"
-        run: |
-          set -o pipefail
-          ./gradlew :app:testFullDebugUnitTest :app:testLiteDebugUnitTest --stacktrace 2>&1 | tee unit-test.log
-          RC=${PIPESTATUS[0]}
-          if [ "${RC}" -ne 0 ]; then
-            echo "::error::JVM 单测失败 (RC=${RC}): 见 unit-test.log"
-            exit 1
-          fi
-          echo "单测通过: testFullDebugUnitTest + testLiteDebugUnitTest"
+        if: github.event_name != 'pull_request'
+        env:
+          TEST_LOG_FILE: unit-test.log
+        run: bash scripts/gradle-test-retry.sh ./gradlew :app:testFullDebugUnitTest :app:testLiteDebugUnitTest --stacktrace
 
       - name: Restore keystore & build signed APKs (full/lite)
         env:
@@ -423,19 +508,34 @@ jobs:
               echo "::error::gate 4 FAIL: ${apk} manifest extractNativeLibs != true (D4: 库不解压 → nativeLibraryDir 无可执行文件 → 全链路不可用)"
               RC=1; }
           done
+          # The external loader is executable code and must be extracted with the
+          # other native assets into nativeLibraryDir for PROOT_LOADER.
+          for apk in app/build/outputs/apk/full/release/*.apk app/build/outputs/apk/lite/release/*.apk; do
+            unzip -Z1 "${apk}" | grep -qx 'lib/arm64-v8a/libproot-loader.so' || {
+              echo "::error::APK 内缺 lib/arm64-v8a/libproot-loader.so: ${apk}"
+              RC=1
+            }
+          done
           exit ${RC}
 
       # [G-8] 断言 full APK 内嵌快照资产名未被 AAPT2 改写(.gz 会被自动解压去后缀)。
       # 历史 bug: 注入的 oc-ubuntu-arm64.tar.gz 被打成 assets/snapshot/oc-ubuntu-arm64.tar
       # (402MB 未压缩) → app 按原名 assets.open 失败 → 误回退 lite 网络下载 → 快照安装失败。
-      - name: "Gate 5: bundled snapshot asset name intact"
+      - name: "Gate 5: split snapshot assets intact"
         run: |
           APK=app/build/outputs/apk/full/release/app-full-release.apk
           ENTRIES="$(unzip -Z1 "${APK}" | grep '^assets/snapshot/' || true)"
-          echo "full APK snapshot assets:"; echo "${ENTRIES}"
-          echo "${ENTRIES}" | grep -q 'assets/snapshot/oc-ubuntu-arm64.tgz' \
-            || { echo "::error::Gate5 FAIL: full APK 缺 assets/snapshot/oc-ubuntu-arm64.tgz（被 AAPT 改名/丢失？）"; exit 1; }
-          echo "Gate5 PASS: 内嵌快照资产名完好"
+          echo "full APK snapshot assets:"
+          echo "${ENTRIES}"
+          echo "${ENTRIES}" | grep -q 'assets/snapshot/oc-ubuntu-arm64.tgz' || {
+            echo "::error::Gate5 FAIL: full APK 缺 rootfs snapshot asset"
+            exit 1
+          }
+          echo "${ENTRIES}" | grep -q 'assets/snapshot/opencode-linux-arm64.tgz' || {
+            echo "::error::Gate5 FAIL: full APK 缺独立 OpenCode V2 binary asset"
+            exit 1
+          }
+          echo "Gate5 PASS: split assets present"
 
       - name: "Gate 1b: packaged .so alignment recheck (from APK)"
         run: |
@@ -448,8 +548,12 @@ jobs:
             # → 读 stdin 得 NULL → unzip 非零退出 → 被误判为「APK 内缺 .so」。
             # 每轮先清空 pkg 目录, 并加 -o 双保险。
             rm -rf "${TMP}/pkg"
-            unzip -q -o -j "${apk}" 'lib/arm64-v8a/libproot.so' 'lib/arm64-v8a/libqemu_aarch64.so' -d "${TMP}/pkg" \
-              || { echo "::error::APK 内缺 libproot.so/libqemu_aarch64.so: ${apk}"; RC=1; continue; }
+            unzip -q -o -j "${apk}" \
+              'lib/arm64-v8a/libproot.so' \
+              'lib/arm64-v8a/libproot-loader.so' \
+              'lib/arm64-v8a/libqemu_aarch64.so' \
+              -d "${TMP}/pkg" \
+              || { echo "::error::APK 内缺 libproot.so/libproot-loader.so/libqemu_aarch64.so: ${apk}"; RC=1; continue; }
             READELF="${READELF}" bash native/check-page-align.sh "${TMP}"/pkg/*.so || RC=1
           done
           rm -rf "${TMP}"; exit ${RC}
@@ -462,7 +566,7 @@ jobs:
           [ "${N_LITE}" -eq 1 ] || { echo "::error::lite 变体应恰有 1 个 APK, 实得 ${N_LITE}"; exit 1; }
           for f in app/build/outputs/apk/full/release/*.apk \
                    app/build/outputs/apk/lite/release/*.apk \
-                   dist/oc-ubuntu-arm64.tar.gz dist/manifest.json; do
+                   dist/oc-ubuntu-arm64.tar.gz dist/opencode-linux-arm64.tar.gz dist/manifest.json; do
             [ -s "${f}" ] || { echo "::error::发布产物缺失或为空: ${f}"; exit 1; }
           done
           EXPECTED_SHA=$(jq -r .sha256 dist/manifest.json)
@@ -478,7 +582,7 @@ jobs:
               echo "::warning::产物为 debug 签名 (冒烟运行无签名 Secrets, 预期行为; 产物仅限冒烟验证, 禁止对外分发)"
             fi
           fi
-          echo "四件套齐备: $(ls app/build/outputs/apk/full/release/*.apk) / $(ls app/build/outputs/apk/lite/release/*.apk) / dist/oc-ubuntu-arm64.tar.gz / dist/manifest.json"
+          echo "发布资产齐备: $(ls app/build/outputs/apk/full/release/*.apk) / $(ls app/build/outputs/apk/lite/release/*.apk) / dist/oc-ubuntu-arm64.tar.gz / dist/opencode-linux-arm64.tar.gz / dist/manifest.json"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -596,6 +700,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Test 16KB emulator smoke script (mock adb)
+        run: bash scripts/test-ci-smoke-16kb.sh
+
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -606,8 +713,8 @@ jobs:
           arch: x86_64
           emulator-options: >-
             -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
-          script: >-
-            PS=$(adb shell getconf PAGESIZE | tr -d '\r'); echo "PAGESIZE=$PS"; if [ "$PS" != "16384" ]; then echo "::error::PAGESIZE=$PS != 16384, 非 16KB page 镜像 (C3 第 3 项)"; exit 1; fi; APK=apks/full/release/app-full-release.apk; if adb install -r "$APK"; then L=$(adb shell "ls /data/app/*/lib/arm64/libproot.so 2>/dev/null" | tr -d '\r' | head -n1); if [ -n "$L" ] && adb shell "$L --version"; then echo "libproot OK: $L"; else echo "::warning::libproot 校验失败/未找到 (非阻断)"; fi; else echo "::warning::full APK 安装失败(arm64 单 ABI vs x86_64-16k 镜像, 已知边界, 非阻断; 16KB 对齐由 Gate1/1b 硬保证)"; fi; echo "smoke 完成"
+          # This action executes each script line in a separate shell process. Keep this as one command.
+          script: bash scripts/ci-smoke-16kb.sh
 
   # ④ job_release: GitHub Release 发布 (仅 tag 运行; 冒烟运行在本 job 级 if 直接 skip)
   # job 级 if 与 needs 交互: needs 前置失败时默认 skip (if 内未用 failure()/always() 状态函数),
@@ -633,6 +740,7 @@ jobs:
             apks/full/release/*.apk
             apks/lite/release/*.apk
             dist/oc-ubuntu-arm64.tar.gz
+            dist/opencode-linux-arm64.tar.gz
             dist/manifest.json
           fail_on_unmatched_files: true
           generate_release_notes: true

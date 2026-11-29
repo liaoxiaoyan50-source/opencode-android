@@ -7,6 +7,8 @@
  */
 package dev.opencode.mobile.engine
 
+import java.io.File
+
 /** 语义化版本比较(X.Y.Z); 预发布后缀(如 -local)忽略, 非数字段按 0。返回 <0/0/>0 */
 internal fun compareSemver(a: String, b: String): Int {
     fun parts(s: String) = s.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
@@ -19,12 +21,68 @@ internal fun compareSemver(a: String, b: String): Int {
 }
 
 /**
+ * Host-side paths required by the Android PRoot launcher.
+ *
+ * Android W^X does not allow executing a loader extracted into app-writable cache.
+ * Ship the external PRoot loader as a jniLibs asset so PackageManager extracts it
+ * into nativeLibraryDir, the app's executable native-library directory.
+ */
+internal const val PROOT_LOADER_FILE = "libproot-loader.so"
+
+/**
+ * A failed raw execve() of a guest file is not enough to require QEMU:
+ * PRoot itself execs its host-side loader from nativeLibraryDir and that loader
+ * maps the guest ELF. Use QEMU only when that external loader is unavailable.
+ */
+internal fun execModeAfterPermissionDenied(hasExternalLoader: Boolean): ExecMode =
+    if (hasExternalLoader) ExecMode.DIRECT else ExecMode.QEMU
+
+internal fun prootRuntimeEnvironment(
+    nativeLibraryDir: String,
+    prootTmpDir: String,
+    mode: ExecMode,
+): Map<String, String> = buildMap {
+    put("PROOT_LOADER", File(nativeLibraryDir, PROOT_LOADER_FILE).absolutePath)
+    put("PROOT_TMP_DIR", File(prootTmpDir).absolutePath)
+
+    // Use QEMU only when the external PRoot loader is not available. In DIRECT mode,
+    // PRoot executes its host-side loader from nativeLibraryDir, which then maps the
+    // guest ELF; raw ProcessBuilder EACCES on a rootfs file is not a reason to bypass it.
+    if (mode == ExecMode.QEMU) {
+        put("PROOT_FORCE_FOREIGN_BINARY", "1")
+    }
+}
+
+/**
  * bootSequence 决策(P0-4): 是否需要安装/重装快照。
  * 未安装(installed==null) 或 bundled 的 snapshotVersion 与已装不同 → 需要。
  * 从 EngineService.bootSequenceInner 抽出以便纯 JVM 单测。
  */
-internal fun needsSnapshotInstall(installedVersion: String?, bundled: SnapshotManifest?): Boolean =
-    installedVersion == null || (bundled != null && bundled.snapshotVersion != installedVersion)
+internal fun needsSnapshotInstall(
+    installedVersion: String?,
+    bundled: SnapshotManifest?,
+    installedSha256: String? = null,
+    installedEngineSha256: String? = null,
+): Boolean {
+    if (installedVersion == null) return true
+    if (bundled == null) return false
+
+    val hasCompleteFingerprints =
+        installedSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true &&
+            installedEngineSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true &&
+            bundled.sha256.matches(Regex("^[0-9a-fA-F]{64}$")) &&
+            bundled.engineSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true
+
+    // Prefer content identity to the build-date label. This prevents re-extracting the
+    // ~455 MiB runtime when a daily manifest changes but both immutable assets are identical.
+    if (hasCompleteFingerprints) {
+        return !installedSha256.equals(bundled.sha256, ignoreCase = true) ||
+            !installedEngineSha256.equals(bundled.engineSha256, ignoreCase = true)
+    }
+
+    // Legacy installs have no content hashes; retain the previous version-based behavior.
+    return bundled.snapshotVersion != installedVersion
+}
 
 /**
  * bootSequence 决策(minAppVersion, P1 §3.1 / M3-6): 当前 App 是否被快照要求的最低版本阻断。
@@ -70,4 +128,21 @@ internal object SelfHeal {
         }
         return null
     }
+}
+
+
+/** Shared storage access policy across Android releases. */
+internal fun hasSharedStorageAccess(
+    apiLevel: Int,
+    hasAllFilesAccess: () -> Boolean,
+    canReadExternalStorage: () -> Boolean,
+    canWriteExternalStorage: () -> Boolean,
+): Boolean = when {
+    // Framework permission probes may be unavailable in Robolectric or restricted ROMs.
+    // Fail closed: keep startup working, but never create an unauthorized shared-storage bind.
+    apiLevel >= 30 -> runCatching { hasAllFilesAccess() }.getOrDefault(false)
+    apiLevel >= 23 -> runCatching {
+        canReadExternalStorage() && canWriteExternalStorage()
+    }.getOrDefault(false)
+    else -> true
 }

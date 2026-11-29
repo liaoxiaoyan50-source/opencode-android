@@ -30,4 +30,16 @@ class ComposeUiSmokeTest {
         }
         compose.onNodeWithText("hello-opencode").assertIsDisplayed()
     }
+
+    @Test
+    fun `diagnostic content retains engine log tail beyond the former 600 character cutoff`() {
+        val report = "header\n" + "x".repeat(800) + "\nQEMU_STDERR_TAIL_MARKER"
+
+        compose.setContent {
+            DiagnosticReportContent(report)
+        }
+
+        compose.onNodeWithText("QEMU_STDERR_TAIL_MARKER", substring = true).assertExists()
+    }
+
 }

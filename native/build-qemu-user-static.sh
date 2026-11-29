@@ -193,7 +193,7 @@ log "step 1/5 — 预编静态依赖 → $STAGING"
 # 1a. zlib（configure 读环境变量，--static 产 .a）
 ZLIB_DIR="$BUILD_DIR/zlib-$ZLIB_VERSION"
 if [[ ! -f "$STAGING/lib/libz.a" ]]; then
-  fetch "https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz" \
+  fetch "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" \
         "$BUILD_DIR/zlib.tar.gz" "$ZLIB_SHA256"
   rm -rf "$ZLIB_DIR"; tar -xzf "$BUILD_DIR/zlib.tar.gz" -C "$BUILD_DIR"
   (

@@ -4,7 +4,7 @@
  * 设计思路(契约出处见行内注释):
  *   1. 引擎模式切换: Ubuntu 本地 / None 远程(P1 §5.4; prefs ui_settings/engine_mode)。
  *   2. None 模式表单(P1 §3.4): 地址 http(s)://host[:port] + 可选用户名/密码 + 连通测试按钮
- *      (GET /global/health); 明文 http 显示警示; 密码仅 Keystore 密文持久化(M2-5)。
+ *      (GET /api/info); 明文 http 显示警示; 密码仅 Keystore 密文持久化(M2-5)。
  *   3. Provider Key 管理(P1 §5.4/M2-5): KeyVault 用 AndroidKeyStore AES-256-GCM 加密,
  *      prefs 只存密文(iv|ciphertext base64); auth.json 文本经 Settings.authJsonProvider
  *      内存回调提供给引擎层, UI 层自身不持久化明文(P3 §7.1 注入点)。
@@ -18,17 +18,24 @@ package dev.opencode.mobile.ui
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -43,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -50,12 +58,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.opencode.mobile.engine.EngineService
 import dev.opencode.mobile.engine.EngineState
+import dev.opencode.mobile.engine.OpenCodeRelease
+import dev.opencode.mobile.engine.OpenCodeReleaseUpdater
+import dev.opencode.mobile.engine.OpenCodeUpdateState
+import dev.opencode.mobile.engine.StorageUsageReport
+import dev.opencode.mobile.engine.compareSemver
 import dev.opencode.mobile.engine.ExecCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
 import java.util.Base64
+import kotlin.math.roundToInt
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -153,14 +169,20 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val engineState by EngineBus.state.collectAsState()
     val mode by app.engineMode.collectAsState()
+    val webViewScale by app.webViewScale.collectAsState()
+    val updateState by EngineBus.updateState.collectAsState()
+    var updateRelease by remember { mutableStateOf<OpenCodeRelease?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    val runningVersion = (engineState as? EngineState.Ready)
+        ?.ocVersion?.removePrefix("v")?.takeIf { mode == AppController.MODE_LOCAL }
+    val updateBusy = updateState is OpenCodeUpdateState.Downloading ||
+        updateState is OpenCodeUpdateState.Installing ||
+        updateState is OpenCodeUpdateState.Restarting
 
     // None 模式表单本地态(保存前不落任何存储)
     val savedUrl = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
         .getString(AppController.KEY_REMOTE_URL, "").orEmpty()
-    val savedUser = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
-        .getString(AppController.KEY_REMOTE_USER, "").orEmpty()
     var url by remember { mutableStateOf(savedUrl) }
-    var user by remember { mutableStateOf(savedUser) }
     var pass by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
@@ -168,9 +190,106 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     var proxy by remember { mutableStateOf(context.getSharedPreferences("engine_settings", Context.MODE_PRIVATE).getString("proxy", "").orEmpty()) }
     var wakeHours by remember { mutableStateOf(context.getSharedPreferences("engine_settings", Context.MODE_PRIVATE).getInt("wake_lock_hours", 6).toFloat()) }
     var probeResult by remember { mutableStateOf<String?>(null) }
+    var scanningStorage by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 14.dp),
+    ) {
         SimpleTopBar(title = "设置", onBack = onBack)
+
+        SectionCard("官方 Web UI 缩放") {
+            Text(
+                "当前缩放：${(webViewScale * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Slider(
+                value = webViewScale,
+                onValueChange = app::setWebViewScale,
+                valueRange = OfficialWebViewport.MIN_SCALE..OfficialWebViewport.MAX_SCALE,
+                steps = 15,
+            )
+            Text(
+                "默认 75%，可调范围 70%–150%。调整自动保存，返回主界面时应用。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = { app.setWebViewScale(OfficialWebViewport.DEFAULT_SCALE) }) {
+                Text("恢复默认 75%")
+            }
+        }
+
+        SectionCard("OpenCode CLI 更新") {
+            Text(
+                runningVersion?.let { "当前本地 CLI：v$it" } ?: "请先启动 Ubuntu 本地引擎后检查更新",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = runningVersion != null && !checkingUpdate && !updateBusy,
+                    onClick = {
+                        val current = runningVersion ?: return@Button
+                        checkingUpdate = true
+                        updateRelease = null
+                        EngineBus.updateState.value = OpenCodeUpdateState.Checking
+                        scope.launch {
+                            try {
+                                val latest = OpenCodeReleaseUpdater().fetchLatestStable()
+                                if (compareSemver(latest.version, current) > 0) {
+                                    updateRelease = latest
+                                    EngineBus.updateState.value =
+                                        OpenCodeUpdateState.Available(current, latest.version)
+                                } else {
+                                    EngineBus.updateState.value = OpenCodeUpdateState.UpToDate(current)
+                                }
+                            } catch (error: Throwable) {
+                                EngineBus.updateState.value = OpenCodeUpdateState.Failed(
+                                    error.message ?: "检查 OpenCode 更新失败"
+                                )
+                            } finally {
+                                checkingUpdate = false
+                            }
+                        }
+                    },
+                ) { Text(if (checkingUpdate) "检查中…" else "检查更新") }
+                val canRetryUpdate = updateState is OpenCodeUpdateState.Available ||
+                    updateState is OpenCodeUpdateState.Failed
+                if (updateRelease != null && canRetryUpdate) {
+                    Button(
+                        enabled = !updateBusy,
+                        onClick = { EngineService.update(context, updateRelease!!) },
+                    ) { Text(if (updateState is OpenCodeUpdateState.Failed) "重试更新" else "立即更新") }
+                }
+            }
+            when (val update = updateState) {
+                is OpenCodeUpdateState.Idle -> Text(
+                    "通过 GitHub 正式 Release 检查官方 Linux ARM64 CLI。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                is OpenCodeUpdateState.Checking -> Text("正在查询官方稳定版…")
+                is OpenCodeUpdateState.Available -> Text("发现新版本：v${update.latestVersion}（当前 v${update.currentVersion}）")
+                is OpenCodeUpdateState.UpToDate -> Text("已是最新稳定版：v${update.currentVersion}")
+                is OpenCodeUpdateState.Downloading -> {
+                    val percent = if (update.totalBytes > 0L) {
+                        (update.readBytes * 100L / update.totalBytes).toInt().coerceIn(0, 100)
+                    } else 0
+                    Text("下载 OpenCode CLI：$percent%")
+                }
+                is OpenCodeUpdateState.Installing -> Text("正在校验并替换 CLI（二进制备份保留）…")
+                is OpenCodeUpdateState.Restarting -> Text("正在重启引擎并验证 /api/info…")
+                is OpenCodeUpdateState.Completed -> Text("更新完成：v${update.version}")
+                is OpenCodeUpdateState.Failed -> Text(
+                    "更新失败：${update.message}",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Text(
+                "更新前会保留旧 CLI；只有新版本通过服务健康检查后才提交替换。更新失败会尝试回滚并重启旧版本。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
         // ── 卡 1: 引擎模式(P1 §5.4) ──
         SectionCard("引擎模式") {
@@ -180,40 +299,46 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             ModeRow("None 远程(用户配置的 opencode 服务)", mode == AppController.MODE_NONE) {
                 app.setEngineMode(AppController.MODE_NONE)
             }
-            Text(engineStateText(engineState), style = MaterialTheme.typography.labelMedium)
+            Text(engineStateText(engineState), style = MaterialTheme.typography.bodyMedium)
             if (engineState is EngineState.Failed) {
                 val d = (engineState as EngineState.Failed).diagnostics
-                TextButton(onClick = { probeResult = d.take(600) }) { Text("查看诊断报告") }
+                TextButton(onClick = { probeResult = d }) { Text("查看诊断报告") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { EngineService.start(context) }) { Text("启动本地引擎") } // P3 §7.1
-                TextButton(onClick = { EngineService.stop(context) }) { Text("停止引擎") }   // P3 §7.1
+                Button(
+                    onClick = { EngineService.start(context) },
+                    enabled = !updateBusy,
+                ) { Text("启动本地引擎") }
+                TextButton(
+                    onClick = { EngineService.stop(context) },
+                    enabled = !updateBusy,
+                ) { Text("停止引擎") }
             }
         }
 
         // ── 卡 2: None 远程模式(P1 §3.4 / M2-3) ──
         SectionCard("None 远程模式") {
-            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("地址 http(s)://host[:port]") }, singleLine = true)
+            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("地址 http(s)://host[:port]") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             if (url.trim().startsWith("http://", ignoreCase = true)) {
                 // P1 §3.4: 明文 http 地址需 UI 警示
                 Text("⚠ 明文 http 将以未加密传输暴露密码与会话内容, 仅限可信内网, 建议 https",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("用户名(可选, 默认 opencode)") }, singleLine = true)
+            OutlinedTextField(value = "opencode", onValueChange = {}, modifier = Modifier.fillMaxWidth(), label = { Text("用户名（OpenCode V2 固定为 opencode）") }, readOnly = true, singleLine = true, shape = RoundedCornerShape(14.dp))
             OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(),
                 label = { Text(if (KeyVault.get(context, KeyVault.REMOTE_ID) != null) "密码(已加密存储, 留空=保留)" else "密码") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
             Text("密码经 AndroidKeyStore AES-256-GCM 加密存储, 文件系统与 dumpsys 无明文(M2-5)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 连通测试: GET /global/health + Basic Auth(P1 §3.4; M2-3 验收点)
+                // 连通测试: GET /api/info + V2 Basic Auth(M2-3 验收点)
                 Button(onClick = {
                     testing = true; testResult = null
                     scope.launch {
                         val u = url.trim()
                         if (u.isBlank()) testResult = "✗ 请先填地址"
                         else {
-                            val tmp = EngineClient(u, user.ifBlank { "opencode" },
+                            val tmp = EngineClient(u, "opencode",
                                 pass.ifBlank { KeyVault.get(context, KeyVault.REMOTE_ID) ?: "" }, scope)
                             testResult = when (val r = tmp.health()) {
                                 is ApiResult.Ok -> {
@@ -227,9 +352,9 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                         testing = false
                     }
                 }, enabled = !testing) { Text(if (testing) "测试中…" else "连通测试") }
-                Button(onClick = { app.saveRemote(url, user, pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
+                Button(onClick = { app.saveRemote(url, "opencode", pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
             }
-            testResult?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+            testResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
 
         // ── 卡 3: Provider Key 管理(P1 §5.4 / M2-5) ──
@@ -237,10 +362,10 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             var providerId by remember { mutableStateOf("") }
             var apiKey by remember { mutableStateOf("") }
             OutlinedTextField(providerId, { providerId = it }, Modifier.fillMaxWidth(),
-                label = { Text("Provider ID(如 anthropic / openai)") }, singleLine = true)
+                label = { Text("Provider ID(如 anthropic / openai)") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(),
                 label = { Text("API Key(仅 Keystore 密文落盘)") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (providerId.isNotBlank() && apiKey.isNotBlank()) {
@@ -256,15 +381,15 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 }) { Text("查看已存") }
             }
             Text("注入时序: 引擎 startEngine 前 Settings.authJsonProvider 被回调, 解密文本仅经内存写入 oc-auth/auth.json(600), UI 不持久化明文(P3 §7.1)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
         }
 
         // ── 卡 4: 引擎运行参数(P3 §7.1 键名契约: proxy / wake_lock_hours) ──
         SectionCard("引擎运行参数") {
             OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(),
-                label = { Text("HTTP(S) 代理(空=直连; 写入 engine_settings/proxy)") }, singleLine = true)
+                label = { Text("HTTP(S) 代理(空=直连; 写入 engine_settings/proxy)") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             Text("WakeLock 保活时长: ${wakeHours.toInt()} 小时(1..24, 写入 engine_settings/wake_lock_hours)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Slider(value = wakeHours, onValueChange = { wakeHours = it }, valueRange = 1f..24f, steps = 22)
             Button(onClick = {
                 // P3 §7.1: 引擎层从同名键读取(P3 L203 代理 / L208 WakeLock)
@@ -276,7 +401,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
         // ── 卡 5: ExecCompat 重新探测(P1 §3.2 / P3 §7.1) ──
         SectionCard("执行模式探测") {
-            Text("L1 探测决定 DIRECT/QEMU; ROM 升级后可清缓存重探测(P1 §3.2)", style = MaterialTheme.typography.labelSmall)
+            Text("L1 探测决定 DIRECT/QEMU; ROM 升级后可清缓存重探测(P1 §3.2)", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = {
                 // P3 §7.1: ExecCompat.reprobe(P3 L105-108); 路径契约 P1 §3.5
                 val m = ExecCompat.reprobe(
@@ -290,19 +415,49 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
         // ── 卡 6: 发布装配提示(引用 P2b §4) ──
         SectionCard("关于 / 排障") {
+            TextButton(
+                enabled = !scanningStorage,
+                onClick = {
+                    scanningStorage = true
+                    scope.launch {
+                        try {
+                            probeResult = withContext(Dispatchers.IO) {
+                                StorageUsageReport.createReport(
+                                    appDataDir = File(context.applicationInfo.dataDir),
+                                    filesDir = context.filesDir,
+                                    cacheDir = context.cacheDir,
+                                    codeCacheDir = context.codeCacheDir,
+                                    noBackupFilesDir = context.noBackupFilesDir,
+                                    externalFilesDir = context.getExternalFilesDir(null),
+                                    externalCacheDir = context.externalCacheDir,
+                                )
+                            }
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            probeResult = "存储占用扫描失败：${error.message ?: error.javaClass.simpleName}"
+                        } finally {
+                            scanningStorage = false
+                        }
+                    }
+                },
+            ) {
+                Text(if (scanningStorage) "正在分析应用数据…" else "分析应用数据占用")
+            }
+            Text(
+                "只读扫描应用内部目录、Ubuntu rootfs、OpenCode 会话、workspace 和缓存；不会删除任何数据。",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text("若引擎启动失败且诊断含 exec/加载类错误, 请核对 APK 已配置 useLegacyPackaging=true" +
                     "(=extractNativeLibs=true, 库解压进 nativeLibraryDir 才可被 ProcessBuilder 执行; P2b §4)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Text("None 远程模式是本地引擎不可用时的完整替代路径(P1 §3.2 FAILED 引导文案同源)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
         }
 
         if (probeResult != null) {
-            AlertDialog(
-                onDismissRequest = { probeResult = null },
-                title = { Text("信息") },
-                text = { Text(probeResult.orEmpty(), fontFamily = FontFamily.Monospace) },
-                confirmButton = { TextButton(onClick = { probeResult = null }) { Text("关闭") } },
+            DiagnosticReportDialog(
+                report = probeResult.orEmpty(),
+                onDismiss = { probeResult = null },
             )
         }
     }
@@ -310,9 +465,39 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
 @Composable
 private fun SectionCard(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f),
+        ),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 17.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(19.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Text(
+                    title,
+                    Modifier.padding(start = 10.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             content()
         }
     }
@@ -320,7 +505,10 @@ private fun SectionCard(title: String, content: @Composable androidx.compose.fou
 
 @Composable
 private fun ModeRow(label: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         RadioButton(selected = selected, onClick = onSelect)
         Text(label, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium)
     }

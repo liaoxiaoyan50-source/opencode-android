@@ -10,8 +10,9 @@
 #   契约未做任何变更；实现中发现的问题一律上报主理人终裁（见 P2a §6）。
 #
 # 产出:
-#   ${OUT_DIR}/oc-ubuntu-arm64.tar.gz   引擎快照（Ubuntu 24.04 arm64 rootfs + opencode + 工具链）
-#   ${OUT_DIR}/manifest.json            C1 schema，与 tar.gz 同发 GitHub Release（P1 §5.5）
+#   ${OUT_DIR}/oc-ubuntu-arm64.tar.gz   Ubuntu 24.04 ARM64 rootfs + 工具链（不内含 OpenCode）
+#   ${OUT_DIR}/opencode-linux-arm64.tar.gz 官方 OpenCode 二进制原始发布包（独立 SHA-256）
+#   ${OUT_DIR}/manifest.json            schema v2，描述 rootfs 与独立引擎资产
 #
 # 构建方式: ubuntu-24.04-arm runner 上「原生 chroot」（arm64 host + arm64 rootfs，
 #           无 qemu 仿真）。非 root 环境自动以 sudo 免密重新执行自身。
@@ -25,7 +26,7 @@ set -Eeuo pipefail
 
 # ───────────────────────── [A] 版本锁定（唯一事实来源） ─────────────────────────
 # 与 code/release.yml env.OC_VERSION 同一口径；升级 opencode 时两处必须同步修改。
-OC_VERSION="${1:-${OC_VERSION:-1.18.34}}"
+OC_VERSION="${1:-${OC_VERSION:-2.4.2}}"
 
 # ubuntu-base 小版本：cdimage 直链防漂移（README 附录 B）。升级时同步更新 P2a 预算表。
 # [2026-10-07 修复] 24.04.2 直链已被 cdimage 移除（404，CI run#3 即此因）：静态单点常量对「必然
@@ -38,14 +39,14 @@ UBUNTU_BASE_CANDIDATES=( 24.04.5 24.04.4 24.04.3 )
 UBUNTU_BASE_VER="${UBUNTU_BASE_VER:-}"   # 空=走候选探测；非空=硬钉。经 [C] exec sudo -E 自提升重入时透传
 # [2026-10-07 修复] 原 UBUNTU_BASE_URL 静态常量行删除：直链改由 [A2] resolve_ubuntu_base() 在版本敲定后派生。
 
-# opencode 官方 linux-arm64 单文件二进制（glibc 版）。资产名已于 v1.18.34 实证：
-# release 附件含 opencode-linux-arm64.tar.gz 与 opencode-linux-arm64-musl.tar.gz，
+# OpenCode 官方 linux-arm64 单文件二进制（glibc 版）。V2.4.2 官方 release 附件确认：
+# release 含 opencode-linux-arm64.tar.gz 与 opencode-linux-arm64-musl.tar.gz，
 # 取 glibc 版（proot Ubuntu 为 glibc 环境）；直链锁定，不用 pipe-to-bash 安装脚本
 # （防安装脚本未来改版漂移）。升级 OC_VERSION 时须核对 releases 页资产名仍在。
 OPENCODE_ASSET="opencode-linux-arm64.tar.gz"
 # [G-7] opencode 资产 sha256(v${OC_VERSION} 实测)。升级 OC_VERSION 必须同步更新本值
 # (与 qemu/proot 的第三方 sha256 同口径: 缺省为空则脚本侧拦截, 见下方校验)。
-OPENCODE_SHA256="${OPENCODE_SHA256:-bbdb3f00c2c51e42e315525233151309724226a8776da8e9145e3b0fa3d5310f}"
+OPENCODE_SHA256="${OPENCODE_SHA256:-bf8d18dde87224629341ff398e76c7c17216b9b406affc728b6c1a5c136abf93}"
 OPENCODE_RELEASE_URL="https://github.com/anomalyco/opencode/releases/download/v${OC_VERSION}/${OPENCODE_ASSET}"
 OPENCODE_RELEASES_PAGE="https://github.com/anomalyco/opencode/releases"
 
@@ -101,7 +102,7 @@ SNAP_NAME="oc-ubuntu-arm64.tar.gz"
 # date -u 固定 UTC，消除 runner 时区漂移对字典序单调性的影响。
 SNAPSHOT_VERSION="$(date -u +%Y%m%d)-oc${OC_VERSION}"
 
-SCHEMA_VERSION=1           # P1 §3.1: 固定 1，App 读到非 1 值拒绝安装
+SCHEMA_VERSION=2           # V2 split-asset manifest：rootfs 与 OpenCode 二进制独立寻址
 MIN_APP_VERSION="1.0.0"    # P1 §3.1: lite 变体下载前校验，不满足则阻断升级 App
 
 # 运行期生成目录：打包剔除（P1 §5.1 EXCLUDE_TAR 冻结清单，精确为以下两项）。
@@ -111,7 +112,7 @@ EXCLUDE_TAR=( "./workspace" "./root/.local/share/opencode" )
 
 # 预装工具链（P1 §5.1 冻结骨架清单；如确需增删，先在 P2a §1 做体积论证并回传主理人）
 PKGS=(
-  git curl wget ca-certificates locales
+  git curl ca-certificates locales
   ripgrep fd-find jq unzip zip less procps
   openssh-client tmux
 )
@@ -225,6 +226,9 @@ tar xzf /tmp/opencode.tar.gz -C /tmp/oc-unpack
 OC_BIN="\$(find /tmp/oc-unpack -type f -name opencode -print -quit)"
 [[ -n "\${OC_BIN}" ]] || { echo "FATAL: 资产 ${OPENCODE_ASSET} 内未找到 opencode 二进制（升级版本时资产名可能已变更）" >&2; exit 1; }
 install -m 755 "\${OC_BIN}" /usr/local/bin/opencode
+# Keep the verified original archive as a separate release asset; the rootfs tar must not contain it.
+mkdir -p /root/.cache
+cp /tmp/opencode.tar.gz "/root/.cache/${OPENCODE_ASSET}"
 rm -rf /tmp/oc-unpack /tmp/opencode.tar.gz
 
 # 冒烟（P1 §5.1）：--version 失败、或实际版本号与锁定值不符，快照即作废（非 0 退出）
@@ -240,6 +244,16 @@ rm -rf /var/lib/apt/lists/* /var/tmp/*
 SETUP
 chmod 755 "${ROOTFS}/tmp/setup.sh"
 chroot "${ROOTFS}" /bin/bash /tmp/setup.sh
+
+# Split package: retain the already checksum-verified upstream archive as a second asset,
+# then remove the extracted executable from rootfs so the 160 MiB rootfs budget is meaningful.
+mkdir -p "${OUT_DIR}"
+cp "${ROOTFS}/root/.cache/${OPENCODE_ASSET}" "${OUT_DIR}/${OPENCODE_ASSET}"
+rm -f "${ROOTFS}/root/.cache/${OPENCODE_ASSET}"
+rmdir "${ROOTFS}/root/.cache" 2>/dev/null || true
+rm -f "${ROOTFS}/usr/local/bin/opencode"
+[[ ! -e "${ROOTFS}/usr/local/bin/opencode" ]] || die "OpenCode binary was not removed from rootfs split asset"
+
 # 清空 guest /tmp（setup.sh 与下载残留不进包；注意不能在 setup.sh 尾部自删，bash 流式读脚本会断）
 find "${ROOTFS}/tmp" -mindepth 1 -delete 2>/dev/null || true
 
@@ -251,12 +265,25 @@ mkdir -p "${ROOTFS}/root/.config/opencode"
 cat > "${ROOTFS}/root/.config/opencode/opencode.json" <<'EOF'
 {
   "theme": "system",
-  "autoupdate": false,
+  "update": "disable",
   "share": "disabled"
 }
 EOF
 # 注：./workspace 与 ./root/.local/share/opencode 不预置目录 —— 两者均在 EXCLUDE_TAR
 # 中被剔除，运行期分别由宿主 bind（proot 虚拟层自动建）与 opencode 首启自建。
+
+# ─────────────────────── [4b] 清理构建噪声与可重建缓存 ───────────────────────
+# 这些文件由 apt/dpkg/ldconfig 的构建时间与执行顺序生成，不是运行时依赖。
+# 保留它们会导致同一份 Ubuntu/工具链内容每次打包都有不同 SHA-256，App 便可能
+# 仅因几条安装日志变化而重解压约 200 MiB rootfs + 270 MiB OpenCode 二进制。
+# apt/dpkg 后续在用户环境中运行时会按需重新创建日志；ldconfig aux-cache 可重建，
+# 但运行时使用的 /etc/ld.so.cache 必须保留。
+rm -rf \
+  "${ROOTFS}/var/log/apt"
+rm -f \
+  "${ROOTFS}/var/log/dpkg.log" \
+  "${ROOTFS}/var/log/alternatives.log" \
+  "${ROOTFS}/var/cache/ldconfig/aux-cache"
 
 # ───────────────────────── [5/6] 卸载 bind 并打包（参数冻结） ─────────────────────────
 echo "==> [5/6] 卸载 bind 并打包（tar 参数冻结：P1 §5.1）"
@@ -268,6 +295,10 @@ mkdir -p "${OUT_DIR}"
 # 匹配 tar 根下的两条路径及其子树，不误伤深层同名路径；与 manifest.excludes 语义对齐
 TAR_EXCLUDES=(--anchored)
 for p in "${EXCLUDE_TAR[@]}"; do TAR_EXCLUDES+=(--exclude="$p"); done
+# P2a §1.3 step 1: remove distribution documentation; none of these paths is read by
+# OpenCode, apt at runtime, or the interactive shell. Keep them out of manifest.excludes:
+# that field is reserved for mutable runtime data that SnapshotInstaller preserves.
+TAR_EXCLUDES+=(--exclude="./usr/share/doc" --exclude="./usr/share/man" --exclude="./usr/share/info")
 # 可复现三参数（P1 §5.1 冻结，实测 GNU tar 1.35 通过，见 P2a §4）：
 #   --numeric-owner   uid/gid 以数字入档，不依赖构建机账户映射
 #   --sort=name       entry 按名排序，消除文件系统遍历顺序不确定性
@@ -280,8 +311,11 @@ tar -C "${ROOTFS}" -czf "${OUT_DIR}/${SNAP_NAME}" \
 # ───────────────────────── [6/6] 体积门禁 + manifest.json（C1 schema） ─────────────────────────
 echo "==> [6/6] 体积门禁 + manifest.json"
 SHA256="$(sha256sum "${OUT_DIR}/${SNAP_NAME}" | cut -d' ' -f1)"
-[[ "${SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "sha256 异常（应为 64 位小写 hex）：${SHA256}"
+[[ "${SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "rootfs sha256 异常（应为 64 位小写 hex）：${SHA256}"
 SIZE="$(stat -c%s "${OUT_DIR}/${SNAP_NAME}")"
+ENGINE_SHA256="$(sha256sum "${OUT_DIR}/${OPENCODE_ASSET}" | cut -d' ' -f1)"
+[[ "${ENGINE_SHA256}" == "${OPENCODE_SHA256}" ]] || die "engine asset SHA256 与官方锁定值不一致"
+ENGINE_SIZE="$(stat -c%s "${OUT_DIR}/${OPENCODE_ASSET}")"
 
 # P1 D3 硬门禁：> 160MB（167772160 字节，160MiB 口径）直接 fail，禁止静默放行
 if (( SIZE > MAX_SNAPSHOT_BYTES )); then
@@ -307,6 +341,9 @@ jq -n \
   --argjson size           "${SIZE}" \
   --argjson excludes       "${EXCLUDES_JSON}" \
   --arg    minAppVersion   "${MIN_APP_VERSION}" \
+  --arg    engineFile      "${OPENCODE_ASSET}" \
+  --arg    engineSha256    "${ENGINE_SHA256}" \
+  --argjson engineSize    "${ENGINE_SIZE}" \
   '{
     schemaVersion:   $schemaVersion,
     snapshotVersion: $snapshotVersion,
@@ -318,12 +355,15 @@ jq -n \
     format:          "tar.gz",
     layout:          "rootfs-at-tar-root",
     excludes:        $excludes,
-    minAppVersion:   $minAppVersion
+    minAppVersion:   $minAppVersion,
+    engineFile:      $engineFile,
+    engineSha256:    $engineSha256,
+    engineSize:      $engineSize
   }' > "${OUT_DIR}/manifest.json"
 
 # manifest 自检：C1 必需字段与取值规则全量断言，不过即作废（防 jq 参数拼装回归）
 jq -e '
-  .schemaVersion == 1
+  .schemaVersion == 2
   and (.snapshotVersion | test("^[0-9]{8}-oc"))
   and (.ocVersion   | length > 0)
   and (.ubuntuBase  | length > 0)
@@ -334,10 +374,13 @@ jq -e '
   and (.layout == "rootfs-at-tar-root")
   and (.excludes == ["./workspace", "./root/.local/share/opencode"])
   and (.minAppVersion == "1.0.0")
+  and (.engineFile == "opencode-linux-arm64.tar.gz")
+  and (.engineSha256 | test("^[0-9a-f]{64}$"))
+  and (.engineSize | type == "number" and . > 0)
 ' "${OUT_DIR}/manifest.json" >/dev/null \
-  || die "manifest.json 未通过 C1 schema 自检（P1 §3.1）"
+  || die "manifest.json 未通过 split-asset schema v2 自检"
 
-echo "==> 完成: ${OUT_DIR}/${SNAP_NAME}"
+echo "==> 完成: rootfs ${OUT_DIR}/${SNAP_NAME} + engine ${OUT_DIR}/${OPENCODE_ASSET}"
 echo "    sha256 = ${SHA256}"
 echo "    size   = ${SIZE} 字节（门禁 ${MAX_SNAPSHOT_BYTES}，余量 $((MAX_SNAPSHOT_BYTES - SIZE)) 字节）"
 ls -lh "${OUT_DIR}"

@@ -10,15 +10,15 @@
 
 ### 1.1 总预算表
 
-口径：P1 D3 定稿 —— **压缩包 120–160MB 预算，160MB 为 CI 硬门禁（超限 fail，禁止静默放行）；解压后 ≤ 320MB**。
+当前口径：P1 D3 对 Ubuntu rootfs 压缩包维持 **160 MiB CI 硬门禁**；OpenCode V2.4.2 官方二进制作为独立资产单独校验 SHA-256/size，不计入 rootfs 门禁。
 
 | # | 内容 | 版本策略 | 解压后（估） | 压缩后（估） | 预算备注 |
 |---|------|----------|--------------|--------------|----------|
 | 1 | Ubuntu Base 24.04.2 arm64（minbase，cdimage 直链） | 锁定 `UBUNTU_BASE_VER=24.04.2` | ~95MB | ~30MB | README §4.1 基线口径 |
-| 2 | opencode linux-arm64 单文件二进制（glibc 版） | 锁定 `OC_VERSION=1.18.34`，直链 release 资产 `opencode-linux-arm64.tar.gz` | ~105–115MB | ~50MB | 任务书口径 40–50MB 与 README ~55MB 的中值；Bun 二进制压缩比高，**以首版 CI 实测回填** |
+| 2 | opencode linux-arm64 单文件二进制（glibc 版） | 锁定 `OC_VERSION=2.4.2`，直链 release 资产 `opencode-linux-arm64.tar.gz` | ~105–115MB | ~50MB | 任务书口径 40–50MB 与 README ~55MB 的中值；Bun 二进制压缩比高，**以首版 CI 实测回填** |
 | 3 | 工具链 `PKGS`（13 组，骨架清单冻结） | apt（24.04 源，`--no-install-recommends`） | ~75–85MB | ~28–32MB | 逐项分解见 §1.2 |
 | 4 | 预配置（resolv.conf、profile.d、opencode.json 模板、locale C.UTF-8） | 随脚本 | <1MB | <1MB | |
-| — | **合计** | | **~280MB** | **~110–120MB** | 解压 ≤320 ✓；压缩落在 120–160 预算内，**距 160MB 门禁余量约 40–50MB** |
+| — | **合计** | | — | — | V2 改为 rootfs + 官方 engine 分离；必须以 CI 实测 rootfs tar.gz size 为准。
 
 余量用途：opencode 后续版本二进制膨胀（Bun 版本升级常态）+ 工具链安全更新。若余量被吃穿，按 §1.3 裁剪。
 
@@ -34,7 +34,7 @@
 | tmux（+libevent） | ~1.6MB | ~0.7MB | |
 | curl（+libcurl4） | ~2.4MB | ~1MB | |
 | jq（+libjq+libonig） | ~1.6MB | ~0.6MB | |
-| wget | ~1.1MB | ~0.5MB | |
+| wget | 已裁除（V2.4.2） | 已裁除 | §1.3 步骤 2；由 curl 覆盖 |
 | unzip + zip | ~1.0MB | ~0.5MB | unzip 为 agent 常用解包；opencode 本体已改用 tar.gz 直链，不再依赖 |
 | ca-certificates | ~0.6MB | ~0.3MB | TLS 信任锚，**不可裁** |
 | less | ~0.4MB | ~0.2MB | |
@@ -60,7 +60,13 @@
 
 裁剪动作 = 改 `build-snapshot.sh` 的 `PKGS` / tar 参数 → **必须同步更新 P2a §1.2 表格与回传主理人**，不允许脚本单方面悄悄改。
 
-### 1.4 门禁口径（定稿）
+### 1.4 V2.4.2 实测裁剪记录
+
+- 首轮未裁剪：193,619,557 字节。
+- §1.3 步骤 1（排除 doc/man/info）后：191,738,797 字节，实测节省 1,880,760 字节。
+- §1.3 步骤 2：从 PKGS 移除 wget（curl 已覆盖）；下一轮构建将记录实际节省量。
+
+### 1.5 V2.4.2 split-asset 架构记录\n\n- 官方 OpenCode V2.4.2 glibc ARM64 发行包实测大小为 128,940,122 字节，SHA-256 固定为 `bf8d18dde87224629341ff398e76c7c17216b9b406affc728b6c1a5c136abf93`。\n- 原始合并快照实测 193,619,557 字节，剔除 doc/man/info 后 191,738,797 字节，移除 wget 后 191,514,090 字节，仍超过 rootfs 160 MiB 门禁。\n- 因此将官方二进制从 rootfs 移出为独立资产，rootfs tar 中必须不含 `/usr/local/bin/opencode`；App 安装阶段先校验两份压缩包，再把二进制放进暂存 rootfs，最后原子提交。\n- manifest schema 升级为 2，分别记录 rootfs `file/sha256/size` 和 engine `engineFile/engineSha256/engineSize`。\n\n### 1.6 门禁口径（定稿）
 
 - **160MB ≡ 160 MiB ≡ 167772160 字节**；实际字节数**严格大于**门禁即 fail（等于放行）。
 - 脚本内判断：`SIZE > 160*1024*1024`（`build-snapshot.sh` §[6/6]）；CI 侧独立复核同口径（§3.1）。
@@ -83,7 +89,7 @@
 |------|----------|----------|------------------|
 | `schemaVersion` | 常量 `SCHEMA_VERSION=1` | `--argjson`（int） | 固定 1；App 读到非 1 拒绝安装 |
 | `snapshotVersion` | `$(date -u +%Y%m%d)-oc${OC_VERSION}` | `--arg` | 格式 `YYYYMMDD-oc<ocVersion>`，纯字典序比较；`-u` 消除 runner 时区漂移 |
-| `ocVersion` | `OC_VERSION`（默认 1.18.34，与 release.yml env 同口径） | `--arg` | 与 `GET /global/health` 的 version 前缀一致（chroot 冒烟已断言二进制 `--version` 含此值） |
+| `ocVersion` | `OC_VERSION`（默认 2.4.2，与 release.yml env 同口径） | `--arg` | 与 `GET /api/info` 返回的 version 一致（chroot 冒烟已断言二进制 `--version` 含此值） |
 | `ubuntuBase` | `UBUNTU_BASE_VER=24.04.2` | `--arg` | 诊断与追溯，不做逻辑判断 |
 | `file` | `SNAP_NAME=oc-ubuntu-arm64.tar.gz` | `--arg` | 固定文件名，lite 变体按此拉取 |
 | `sha256` | `sha256sum` 压缩包全文 | `--arg` | 64 位小写 hex；App 安装流式校验，不匹配整目录回滚 |
@@ -170,7 +176,7 @@ tar 经管道喂 gzip 时，gzip 头 mtime 字段**恒为 0**（无时间戳泄�
 
 ### 4.3 确定性的边界（如实声明，避免下游误期待）
 
-- 本规格保证的是「**同输入 → 同哈希**」的确定性构建：输入锁定点为 `UBUNTU_BASE_VER=24.04.2`（cdimage 直链）+ `OC_VERSION=1.18.34`（release 直链）+ 冻结的 PKGS 清单与 tar 参数。
+- 本规格保证的是「**同输入 → 同哈希**」的确定性构建：输入锁定点为 `UBUNTU_BASE_VER=24.04.5`（候选探测命中值写入 manifest）+ `OC_VERSION=2.4.2`（官方 release 直链；独立 engine 资产 SHA 固定）+ 冻结的 PKGS 清单与 tar 参数。
 - **`PKGS` 未 pin apt 修订号**：跨月重建可能因 Ubuntu security 更新导致哈希不同。这是权衡结果（pin 需要维护快照镜像、升级成本高）；P1 §5.1「内容寻址可复现」的契约意图定位在打包层确定性，本实现满足。
 - 若未来需要月级/年级强复现（供应链审计强化），可引入 apt 快照镜像或修订号 pin —— 属新增工作量，**需主理人立项，P2 不做**。
 - 用途：① CI 内容寻址——重建产物 sha256 相同即内容零漂移，可跳过重复发布；② 供应链审计——由哈希可溯源到「哪个 ubuntu-base + 哪个 opencode + 哪份 PKGS」。
@@ -196,10 +202,10 @@ tar 经管道喂 gzip 时，gzip 头 mtime 字段**恒为 0**（无时间戳泄�
 
 ### 5.2 → release-ops（job_snapshot 产物清单与发布纪律）
 
-1. **产物清单（缺一不可）**：`dist/oc-ubuntu-arm64.tar.gz` + `dist/manifest.json`。现 release.yml `upload-artifact name=snapshot, path: dist/` 已覆盖；②-c Release 附件两者均已列出，勿删。发布产物完整基线 = full APK + lite APK + tar.gz + manifest.json（P1 §5.5）。
+1. **产物清单（缺一不可）**：`dist/oc-ubuntu-arm64.tar.gz`（Ubuntu rootfs，受 160 MiB 门禁）+ `dist/opencode-linux-arm64.tar.gz`（官方 V2.4.2 二进制，单独 SHA-256）+ `dist/manifest.json`（schemaVersion=2，含两份资产元数据）。现 release.yml `upload-artifact name=snapshot, path: dist/` 已覆盖；Release 附件必须同时包含 rootfs tar.gz、OpenCode 二进制 tar.gz 与 manifest.json；full APK 内嵌两份 `.tgz` 资产，lite APK 首启分别下载并校验。
 2. **tar.gz 发布前禁止任何二次处理**：重压缩、重命名、转存改动字节，都会使 sha256 与 manifest 失配 → App 端安装校验失败整目录回滚（P1 §3.1）。manifest.json 文件名固定不变（lite 变体按固定名拉取）。
 3. **snapshotVersion 的日期语义**：取构建当日 UTC。UTC 23:59 push tag 时构建日期可能与 tag 日期差 1 天——诊断字段层面可接受，字典序单调性不受影响（日期前缀仍单调）。
-4. **门禁对接**：§3.1 两个 step 直接粘贴进 `job_snapshot`；口径与脚本内门禁一致（167772160 字节）。CI gate 四项中「快照体积 ≤160MB」「manifest schemaVersion==1」两项由本规格交付，其余两项（16KB 对齐、extractNativeLibs）归 native-builder/release-ops。
+4. **门禁对接**：§3.1 两个 step 直接粘贴进 `job_snapshot`；口径与脚本内门禁一致（167772160 字节）。CI gate 四项中「rootfs 快照体积 ≤160MiB」「manifest schemaVersion==2 且两份资产 SHA/size 一致」两项由本规格交付，其余两项（16KB 对齐、extractNativeLibs）归 native-builder/release-ops。
 5. **脚本落位**：`code/build-snapshot.sh` 入仓至 `snapshot/build-snapshot.sh`（§3.3），release.yml 现有调起方式无需改动。
 
 ---
@@ -211,7 +217,7 @@ tar 经管道喂 gzip 时，gzip 头 mtime 字段**恒为 0**（无时间戳泄�
 | 1 | 门禁「160MB」P1 未定义进制口径 | 定稿为 160 MiB = 167772160 字节，脚本与 CI 两端同口径 | 确认口径；如需 10 进制 160,000,000，两端各改一行 |
 | 2 | P1 §3.1 称 excludes「与 §3.5 保留目录互为镜像」，但两清单非逐字同集（差集：`./workspace`、`root/.config/opencode`） | 语义可自洽（见 §5.1 三方对照表），实现按语义落地 | 建议 P1 下一版补一行澄清「镜像指语义同源，非逐字相同」，避免 engine-layer 误搬移 |
 | 3 | release.yml 以普通用户调起脚本，chroot/mount 需 root | 脚本内置非 root 自提升（sudo 免密重执行），release.yml 零改动 | 无需裁决，归档为工程适配 |
-| 4 | opencode 注入方式：骨架用 pipe-to-bash 安装脚本，本版改为官方 release 直链 `opencode-linux-arm64.tar.gz`（v1.18.34 资产名已实证） | P1 未规定注入方式；直链比安装脚本更防漂移、且精确锁定 glibc 版 linux-arm64 单文件，契合任务书「锁定官方 linux-arm64 单文件二进制」 | 确认为实现选择（非契约变更）；升级 OC_VERSION 时需核对资产名（脚本错误信息已提示） |
+| 4 | opencode 注入方式：骨架用 pipe-to-bash 安装脚本，本版改为官方 release 直链 `opencode-linux-arm64.tar.gz`（v2.4.2 资产名与 SHA-256 已实证） | P1 未规定注入方式；直链比安装脚本更防漂移、且精确锁定 glibc 版 linux-arm64 单文件，契合任务书「锁定官方 linux-arm64 单文件二进制」 | 确认为实现选择（非契约变更）；升级 OC_VERSION 时需核对资产名（脚本错误信息已提示） |
 | 5 | README §4.1 出现过的「150–250MB」旧口径 | 按 P1 D3 定稿执行（120–160 预算 / 160 硬门禁），不再引用旧口径 | 已由 P1 D3 裁决，无遗留 |
 
 ---

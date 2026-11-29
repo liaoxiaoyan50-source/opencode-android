@@ -79,6 +79,20 @@ class SnapshotInstallerTest {
             installer.install(openStream = openStream, totalBytes = -1, manifest = manifest)
         }
 
+    private fun makeTarGzWithHardlink(linkName: String, target: String): ByteArray {
+        val bos = ByteArrayOutputStream()
+        TarArchiveOutputStream(GZIPOutputStream(bos).buffered()).use { tar ->
+            val entry = TarArchiveEntry(
+                linkName,
+                org.apache.commons.compress.archivers.tar.TarConstants.LF_LINK,
+            )
+            entry.linkName = target
+            tar.putArchiveEntry(entry)
+            tar.closeArchiveEntry()
+        }
+        return bos.toByteArray()
+    }
+
     private fun makeTarGzWithSymlink(linkName: String, target: String): ByteArray {
         val bos = ByteArrayOutputStream()
         org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(
@@ -109,6 +123,29 @@ class SnapshotInstallerTest {
         assertTrue(!File(base, "rootfs.old").exists(), "旧目录暂存必须已清理")
     }
 
+    @Test
+    fun `archive root directory entry is accepted when filesDir is reached through a symlink`() = runTest {
+        // Android may expose filesDir through an alias (for example /data/data) while
+        // canonicalFile resolves it to another path (for example /data/user/0).
+        // A tar root entry "." / "./" resolves to the canonical staging root and is safe.
+        val alias = File(base.parentFile, "${base.name}-alias")
+        Files.createSymbolicLink(alias.toPath(), base.toPath())
+        try {
+            installer = SnapshotInstaller(SnapshotInstaller.Dirs.fromFilesDir(alias))
+            val tar = makeTarGz(mapOf("./" to "", "./usr/local/bin/opencode" to "OC-BIN"))
+
+            install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-root-entry"))
+
+            assertEquals("v-root-entry", installer.installedVersion())
+            assertEquals(
+                "OC-BIN",
+                File(installer.rootfsDir, "usr/local/bin/opencode").readText(),
+            )
+        } finally {
+            Files.deleteIfExists(alias.toPath())
+        }
+    }
+
     // ── 2. SHA-256 失败 → 拒绝且不写 ready ──
 
     @Test
@@ -122,6 +159,7 @@ class SnapshotInstallerTest {
         assertTrue(caught!!.message!!.contains("SHA-256"))
         assertNull(installer.installedVersion(), "失败后绝不能是 ready")
         assertTrue(!installer.dirs.metaFile.exists(), "meta 文件不能存在")
+        assertTrue(!File(base, "rootfs.tmp").exists(), "SHA 校验失败后必须清理空的 staging 目录")
     }
 
     // ── 3. 路径穿越 ──
@@ -148,6 +186,26 @@ class SnapshotInstallerTest {
         assertEquals("v-abs", installer.installedVersion())
         // 落点必须在 rootfs 内(前导 / 被剥离), 绝不能逃到宿主 /etc
         assertTrue(File(installer.rootfsDir, "etc/evil").exists(), "绝对路径应被剥离并落在 rootfs 内")
+    }
+
+    @Test
+    fun `hardlink target cannot escape the staging rootfs`() = runTest {
+        val outside = File(base.parentFile, "${base.name}-outside-secret").apply {
+            writeText("host-side-secret")
+        }
+        try {
+            val stagingPath = File(base, "rootfs.tmp").toPath()
+            val relativeOutside = stagingPath.relativize(outside.toPath()).toString()
+            val tar = makeTarGzWithHardlink("guest-secret", relativeOutside)
+
+            assertFailsWith<SecurityException> {
+                install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-hardlink-traversal"))
+            }
+            assertEquals("host-side-secret", outside.readText())
+            assertTrue(!File(base, "rootfs.tmp/guest-secret").exists())
+        } finally {
+            outside.delete()
+        }
     }
 
     // ── 4. 幂等: 脏 meta 触发重装 ──
@@ -233,4 +291,94 @@ class SnapshotInstallerTest {
             "bin 必须是符号链接, 而不是被写成空文件")
         assertEquals("usr/bin", java.nio.file.Files.readSymbolicLink(link.toPath()).toString())
     }
+    @Test
+    fun `ready metadata stores rootfs and engine archive fingerprints`() = runTest {
+        val tar = makeTarGz(mapOf("etc/os-release" to "ubuntu"))
+        val manifest = SnapshotManifest(
+            snapshotVersion = "v-fingerprint",
+            ocVersion = "2.4.2",
+            sha256 = sha256Of(tar),
+            size = tar.size.toLong(),
+            engineFile = "opencode-linux-arm64.tar.gz",
+            engineSha256 = "a".repeat(64),
+            engineSize = 200L,
+        )
+
+        installer.install(
+            openStream = { ByteArrayInputStream(tar) },
+            totalBytes = -1,
+            manifest = manifest,
+            beforeCommit = { stagingRoot ->
+                File(stagingRoot, "usr/local/bin/opencode").apply {
+                    parentFile?.mkdirs()
+                    writeText("verified")
+                    setExecutable(true, false)
+                }
+            },
+        )
+
+        assertEquals(manifest.sha256, installer.installedSha256())
+        assertEquals(manifest.engineSha256, installer.installedEngineSha256())
+    }
+
+    @Test
+    fun `recover interrupted rootfs swap restores the prior ready snapshot`() = runTest {
+        val tar = makeTarGz(mapOf("marker" to "old-rootfs"))
+        install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-old"))
+
+        val oldDir = File(base, "rootfs.old")
+        assertTrue(installer.rootfsDir.renameTo(oldDir), "simulate process death after old rootfs move")
+        val staging = File(base, "rootfs.tmp")
+        staging.mkdirs()
+        File(staging, "partial").writeText("incomplete new rootfs")
+
+        assertTrue(installer.recoverInterruptedInstall())
+        assertEquals("v-old", installer.installedVersion())
+        assertEquals("old-rootfs", File(installer.rootfsDir, "marker").readText())
+        assertTrue(!oldDir.exists(), "restored backup must be moved back to rootfs")
+        assertTrue(!staging.exists(), "partial staging data must be removed")
+    }
+
+    @Test
+    fun `beforeCommit component runs before rootfs is marked ready`() = runTest {
+        val tar = makeTarGz(mapOf("etc/os-release" to "ubuntu"))
+        installer.install(
+            openStream = { ByteArrayInputStream(tar) },
+            totalBytes = -1,
+            manifest = manifestOf(tar, "v-with-engine"),
+            beforeCommit = { stagingRoot ->
+                val binary = File(stagingRoot, "usr/local/bin/opencode")
+                binary.parentFile?.mkdirs()
+                binary.writeText("verified-v2-binary")
+                binary.setExecutable(true, false)
+            },
+        )
+
+        assertEquals("v-with-engine", installer.installedVersion())
+        assertEquals("verified-v2-binary", File(installer.rootfsDir, "usr/local/bin/opencode").readText())
+    }
+
+    @Test
+    fun `beforeCommit failure preserves previously installed rootfs`() = runTest {
+        val oldTar = makeTarGz(mapOf("marker" to "old-rootfs"))
+        install({ ByteArrayInputStream(oldTar) }, manifestOf(oldTar, "v-old"))
+
+        val newTar = makeTarGz(mapOf("marker" to "new-rootfs"))
+        assertFailsWith<IllegalStateException> {
+            installer.install(
+                openStream = { ByteArrayInputStream(newTar) },
+                totalBytes = -1,
+                manifest = manifestOf(newTar, "v-new"),
+                beforeCommit = { throw IllegalStateException("binary verification failed") },
+            )
+        }
+
+        assertEquals("v-old", installer.installedVersion())
+        assertEquals("old-rootfs", File(installer.rootfsDir, "marker").readText())
+        assertTrue(
+            !File(base, "rootfs.tmp").exists(),
+            "组件安装失败后必须删除 staging rootfs，不能残留数百 MiB 的临时目录",
+        )
+    }
+
 }

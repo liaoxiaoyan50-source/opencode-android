@@ -28,7 +28,7 @@ class EngineServiceTest {
 
     @Test
     fun `direct mode command follows C6 contract`() {
-        val cmd = service().buildProotCommand(ExecMode.DIRECT, 4096)
+        val cmd = service().buildProotCommand(ExecMode.DIRECT, 49375)
         // 宿主侧 proot 以 lib*.so 命名（targetSdk>=29 唯一可执行区）
         assertTrue(cmd.first().endsWith("libproot.so"), "首元素须为 libproot.so: ${cmd.first()}")
         // 根文件系统 -r 指向 rootfs
@@ -37,18 +37,33 @@ class EngineServiceTest {
         assertTrue(cmd.contains("serve"), "缺 serve")
         assertTrue(cmd.contains("--hostname"), "缺 --hostname")
         assertTrue(cmd.contains("127.0.0.1"), "缺回环地址(安全红线)")
-        assertTrue(cmd.contains("4096"), "缺端口")
+        assertTrue(cmd.contains("49375"), "缺端口")
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")
+        assertTrue(cmd.none { it.endsWith(":/sdcard") }, "未经授权不得暴露 /sdcard")
+    }
+
+    @Test
+    fun `normal QEMU command does not keep syscall tracing enabled`() {
+        val cmd = service().buildProotCommand(ExecMode.QEMU, 49376)
+        val iq = cmd.indexOf("-q")
+        assertTrue(iq >= 0)
+        assertTrue(
+            cmd[iq + 1].endsWith("libqemu_aarch64.so"),
+            "常规 QEMU 启动不应长期启用 -strace: ${cmd[iq + 1]}",
+        )
     }
 
     @Test
     fun `qemu mode inserts -q right after -w per contract`() {
-        val cmd = service().buildProotCommand(ExecMode.QEMU, 4100)
+        val cmd = service().buildProotCommand(ExecMode.QEMU, 49376, traceQemu = true)
         val iw = cmd.indexOf("-w")
         val iq = cmd.indexOf("-q")
         assertTrue(iw >= 0 && iq >= 0, "QEMU 模式须含 -w 与 -q")
         assertTrue(iq > iw, "-q 必须插在 -w 之后(P1 §3.6)")
-        assertTrue(cmd[iq + 1].endsWith("libqemu_aarch64.so"), "-q 后须为 libqemu 绝对路径")
+        assertTrue(
+            cmd[iq + 1].endsWith("libqemu_aarch64.so -strace"),
+            "诊断 QEMU 重试须把 -strace 传给 qemu-user: ${cmd[iq + 1]}",
+        )
     }
 }
