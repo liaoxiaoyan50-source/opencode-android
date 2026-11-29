@@ -669,7 +669,15 @@ class EngineService : Service() {
             "-b", "/dev", "-b", "/proc", "-b", "/sys",                                  // 原样
             "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",             // 工作区
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",   // oc-auth 注入点
+            "-b", "/storage/emulated/0:/sdcard",                                         // Android 用户共享存储
         )
+        // Create guest convenience link /root/sdcard -> /sdcard for the mounted Android shared storage.
+        runCatching {
+            val link = File(rootfs, "root/sdcard")
+            link.parentFile?.mkdirs()
+            if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
+            java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+        }
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
