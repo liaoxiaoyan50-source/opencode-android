@@ -664,19 +664,30 @@ class EngineService : Service() {
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
             "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
-        // bind 挂载清单: 顺序无关但内容定死(P1 §3.5 C5)
-        val binds = listOf(
-            "-b", "/dev", "-b", "/proc", "-b", "/sys",                                  // 原样
-            "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",             // 工作区
-            "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",   // oc-auth 注入点
-            "-b", "/storage/emulated/0:/sdcard",                                         // Android 用户共享存储
+        // Shared Android storage is mounted only when the user granted the system access permission.
+        val sharedStorageGranted = if (Build.VERSION.SDK_INT >= 30) {
+            android.os.Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        // bind mount list: only include /sdcard if permission is granted.
+        val binds = mutableListOf(
+            "-b", "/dev", "-b", "/proc", "-b", "/sys",
+            "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
+            "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
-        // Create guest convenience link /root/sdcard -> /sdcard for the mounted Android shared storage.
-        runCatching {
-            val link = File(rootfs, "root/sdcard")
-            link.parentFile?.mkdirs()
-            if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-            java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+        if (sharedStorageGranted) {
+            binds.addAll(listOf("-b", "/storage/emulated/0:/sdcard"))
+            // Create guest convenience link /root/sdcard -> /sdcard.
+            runCatching {
+                val link = File(rootfs, "root/sdcard")
+                link.parentFile?.mkdirs()
+                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
+                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+            }
         }
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
