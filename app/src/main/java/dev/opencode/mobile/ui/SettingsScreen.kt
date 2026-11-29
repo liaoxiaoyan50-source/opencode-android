@@ -56,6 +56,7 @@ import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
 import java.util.Base64
+import kotlin.math.roundToInt
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -153,6 +154,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val engineState by EngineBus.state.collectAsState()
     val mode by app.engineMode.collectAsState()
+    val webViewScale by app.webViewScale.collectAsState()
 
     // None 模式表单本地态(保存前不落任何存储)
     val savedUrl = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
@@ -168,6 +170,26 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SimpleTopBar(title = "设置", onBack = onBack)
+
+        SectionCard("官方 Web UI 缩放") {
+            Text(
+                "当前缩放：${(webViewScale * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Slider(
+                value = webViewScale,
+                onValueChange = app::setWebViewScale,
+                valueRange = OfficialWebViewport.MIN_SCALE..OfficialWebViewport.MAX_SCALE,
+                steps = 15,
+            )
+            Text(
+                "默认 75%，可调范围 70%–150%。调整后立即生效并自动保存。",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            TextButton(onClick = { app.setWebViewScale(OfficialWebViewport.DEFAULT_SCALE) }) {
+                Text("恢复默认 75%")
+            }
+        }
 
         // ── 卡 1: 引擎模式(P1 §5.4) ──
         SectionCard("引擎模式") {

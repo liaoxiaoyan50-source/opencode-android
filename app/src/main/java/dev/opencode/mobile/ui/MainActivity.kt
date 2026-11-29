@@ -187,6 +187,7 @@ private sealed class Nav {
 fun AppRoot(app: AppController) {
     val client by app.client.collectAsState()
     val engineState by EngineBus.state.collectAsState()
+    val webViewScale by app.webViewScale.collectAsState()
     var nav by remember { mutableStateOf<Nav>(Nav.Web) }
 
     BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
@@ -197,6 +198,7 @@ fun AppRoot(app: AppController) {
             Nav.Web -> OfficialWebScreen(
                 client = client,
                 engineState = engineState,
+                pageScale = webViewScale,
                 onOpenSettings = { nav = Nav.Settings },
             )
             Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })

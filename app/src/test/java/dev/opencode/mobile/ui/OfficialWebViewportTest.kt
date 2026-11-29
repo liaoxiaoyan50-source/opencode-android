@@ -19,7 +19,7 @@ class OfficialWebViewportTest {
         )
 
         assertTrue(html.contains("transform: scale(0.75);"))
-        assertTrue(html.contains("transform-origin: top left;"))
+        assertTrue(html.contains("transform-origin: 0 0;"))
         assertTrue(html.contains("width: 133.3333%;"))
         assertTrue(html.contains("height: 133.3333%;"))
         assertTrue(html.contains("id=\"opencode-frame\""))

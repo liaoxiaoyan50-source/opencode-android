@@ -49,6 +49,7 @@ import dev.opencode.mobile.engine.OpenCodeV2
 internal fun OfficialWebScreen(
     client: EngineClient?,
     engineState: EngineState,
+    pageScale: Float,
     onOpenSettings: () -> Unit,
 ) {
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -140,14 +141,10 @@ internal fun OfficialWebScreen(
                                 settings.allowContentAccess = false
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.javaScriptCanOpenWindowsAutomatically = false
-                                // Use the official responsive viewport; disable user zoom controls.
+                                // The official page is hosted in a same-origin iframe and scaled
+                                // with the inverse-size + CSS transform technique used by Acode.
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = false
-                                settings.setSupportZoom(false)
-                                settings.builtInZoomControls = false
-                                settings.displayZoomControls = false
-                                settings.textZoom = 100
-                                // Keep upstream responsive layout at device width; disable user zoom.
                                 settings.setSupportZoom(false)
                                 settings.builtInZoomControls = false
                                 settings.displayZoomControls = false
@@ -215,7 +212,19 @@ internal fun OfficialWebScreen(
                             val target = pairingUrl
                             if (target != null && webView.tag != target) {
                                 webView.tag = target
-                                webView.loadUrl(target)
+                                webView.loadDataWithBaseURL(
+                                    baseUrl,
+                                    OfficialWebViewport.html(target, pageScale),
+                                    "text/html",
+                                    "UTF-8",
+                                    null,
+                                )
+                            } else if (target != null) {
+                                // Zoom changes must not replay the one-time V2 pairing URL.
+                                webView.evaluateJavascript(
+                                    OfficialWebViewport.scaleScript(pageScale),
+                                    null,
+                                )
                             }
                         },
                     )
