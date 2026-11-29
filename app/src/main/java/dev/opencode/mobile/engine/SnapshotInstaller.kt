@@ -103,10 +103,10 @@ class SnapshotInstaller(
         val file = File(directory, ".snapshot-meta.json")
         if (!file.isFile) return@runCatching null
         val meta = file.readText()
-        if (!Regex("\\"state\\"\\s*:\\s*\\"ready\\"").containsMatchIn(meta)) {
+        if (!Regex("\"state\"\\s*:\\s*\"ready\"").containsMatchIn(meta)) {
             return@runCatching null
         }
-        Regex("\\"" + Regex.escape(key) + "\\"\\s*:\\s*\\"([^\\"]+)\\"")
+        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"([^\"]+)\"")
             .find(meta)?.groupValues?.getOrNull(1)
     }.getOrNull()
 
