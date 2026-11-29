@@ -12,6 +12,14 @@ class OfficialWebViewportTest {
     }
 
     @Test
+    fun scaleIsClampedToTheAcodeRangeAndInvalidValuesResetToDefault() {
+        assertEquals(0.70f, OfficialWebViewport.clamp(0f))
+        assertEquals(1.50f, OfficialWebViewport.clamp(2f))
+        assertEquals(0.75f, OfficialWebViewport.clamp(Float.NaN))
+        assertEquals(0.75f, OfficialWebViewport.clamp(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
     fun iframeUsesCssTransformAndCompensatesItsViewport() {
         val html = OfficialWebViewport.html(
             "http://127.0.0.1:49375/auth/connect/one-time-code",
