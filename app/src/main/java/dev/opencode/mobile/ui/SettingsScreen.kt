@@ -61,9 +61,12 @@ import dev.opencode.mobile.engine.EngineState
 import dev.opencode.mobile.engine.OpenCodeRelease
 import dev.opencode.mobile.engine.OpenCodeReleaseUpdater
 import dev.opencode.mobile.engine.OpenCodeUpdateState
+import dev.opencode.mobile.engine.StorageUsageReport
 import dev.opencode.mobile.engine.compareSemver
 import dev.opencode.mobile.engine.ExecCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
@@ -187,6 +190,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     var proxy by remember { mutableStateOf(context.getSharedPreferences("engine_settings", Context.MODE_PRIVATE).getString("proxy", "").orEmpty()) }
     var wakeHours by remember { mutableStateOf(context.getSharedPreferences("engine_settings", Context.MODE_PRIVATE).getInt("wake_lock_hours", 6).toFloat()) }
     var probeResult by remember { mutableStateOf<String?>(null) }
+    var scanningStorage by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -411,6 +415,38 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
         // ── 卡 6: 发布装配提示(引用 P2b §4) ──
         SectionCard("关于 / 排障") {
+            TextButton(
+                enabled = !scanningStorage,
+                onClick = {
+                    scanningStorage = true
+                    scope.launch {
+                        try {
+                            probeResult = withContext(Dispatchers.IO) {
+                                StorageUsageReport.createReport(
+                                    appDataDir = File(context.applicationInfo.dataDir),
+                                    filesDir = context.filesDir,
+                                    cacheDir = context.cacheDir,
+                                    codeCacheDir = context.codeCacheDir,
+                                    noBackupFilesDir = context.noBackupFilesDir,
+                                    externalFilesDir = context.getExternalFilesDir(null),
+                                    externalCacheDir = context.externalCacheDir,
+                                )
+                            }
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            probeResult = "存储占用扫描失败：${error.message ?: error.javaClass.simpleName}"
+                        } finally {
+                            scanningStorage = false
+                        }
+                    }
+                },
+            ) {
+                Text(if (scanningStorage) "正在分析应用数据…" else "分析应用数据占用")
+            }
+            Text(
+                "只读扫描应用内部目录、Ubuntu rootfs、OpenCode 会话、workspace 和缓存；不会删除任何数据。",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text("若引擎启动失败且诊断含 exec/加载类错误, 请核对 APK 已配置 useLegacyPackaging=true" +
                     "(=extractNativeLibs=true, 库解压进 nativeLibraryDir 才可被 ProcessBuilder 执行; P2b §4)",
                 style = MaterialTheme.typography.bodySmall)
