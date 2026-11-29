@@ -258,6 +258,54 @@ class SnapshotInstallerTest {
         assertEquals("usr/bin", java.nio.file.Files.readSymbolicLink(link.toPath()).toString())
     }
     @Test
+    fun `ready metadata stores rootfs and engine archive fingerprints`() = runTest {
+        val tar = makeTarGz(mapOf("etc/os-release" to "ubuntu"))
+        val manifest = SnapshotManifest(
+            snapshotVersion = "v-fingerprint",
+            ocVersion = "2.4.2",
+            sha256 = sha256Of(tar),
+            size = tar.size.toLong(),
+            engineFile = "opencode-linux-arm64.tar.gz",
+            engineSha256 = "a".repeat(64),
+            engineSize = 200L,
+        )
+
+        installer.install(
+            openStream = { ByteArrayInputStream(tar) },
+            totalBytes = -1,
+            manifest = manifest,
+            beforeCommit = { stagingRoot ->
+                File(stagingRoot, "usr/local/bin/opencode").apply {
+                    parentFile?.mkdirs()
+                    writeText("verified")
+                    setExecutable(true, false)
+                }
+            },
+        )
+
+        assertEquals(manifest.sha256, installer.installedSha256())
+        assertEquals(manifest.engineSha256, installer.installedEngineSha256())
+    }
+
+    @Test
+    fun `recover interrupted rootfs swap restores the prior ready snapshot`() = runTest {
+        val tar = makeTarGz(mapOf("marker" to "old-rootfs"))
+        install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-old"))
+
+        val oldDir = File(base, "rootfs.old")
+        assertTrue(installer.rootfsDir.renameTo(oldDir), "simulate process death after old rootfs move")
+        val staging = File(base, "rootfs.tmp")
+        staging.mkdirs()
+        File(staging, "partial").writeText("incomplete new rootfs")
+
+        assertTrue(installer.recoverInterruptedInstall())
+        assertEquals("v-old", installer.installedVersion())
+        assertEquals("old-rootfs", File(installer.rootfsDir, "marker").readText())
+        assertTrue(!oldDir.exists(), "restored backup must be moved back to rootfs")
+        assertTrue(!staging.exists(), "partial staging data must be removed")
+    }
+
+    @Test
     fun `beforeCommit component runs before rootfs is marked ready`() = runTest {
         val tar = makeTarGz(mapOf("etc/os-release" to "ubuntu"))
         installer.install(
