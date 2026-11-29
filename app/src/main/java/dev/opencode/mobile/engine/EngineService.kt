@@ -952,13 +952,14 @@ class EngineService : Service() {
                 state.value = EngineState.Stopped
 
                 val updater = OpenCodeReleaseUpdater()
-                archive = updater.download(release, cacheDir) { readBytes, totalBytes ->
+                val downloadedArchive = updater.download(release, cacheDir) { readBytes, totalBytes ->
                     EngineBus.updateState.value = OpenCodeUpdateState.Downloading(readBytes, totalBytes)
                 }
+                archive = downloadedArchive
                 EngineBus.updateState.value = OpenCodeUpdateState.Installing
                 backup = OpenCodeBinaryInstaller.install(
                     rootfs = rootfs,
-                    openStream = { archive.inputStream() },
+                    openStream = { downloadedArchive.inputStream() },
                     expectedSha256 = release.sha256,
                     retainPrevious = true,
                 ) ?: throw IllegalStateException("当前 CLI 备份不存在，拒绝无回滚更新")
