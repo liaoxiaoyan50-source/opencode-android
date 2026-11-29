@@ -58,8 +58,31 @@ internal fun prootRuntimeEnvironment(
  * 未安装(installed==null) 或 bundled 的 snapshotVersion 与已装不同 → 需要。
  * 从 EngineService.bootSequenceInner 抽出以便纯 JVM 单测。
  */
-internal fun needsSnapshotInstall(installedVersion: String?, bundled: SnapshotManifest?): Boolean =
-    installedVersion == null || (bundled != null && bundled.snapshotVersion != installedVersion)
+internal fun needsSnapshotInstall(
+    installedVersion: String?,
+    bundled: SnapshotManifest?,
+    installedSha256: String? = null,
+    installedEngineSha256: String? = null,
+): Boolean {
+    if (installedVersion == null) return true
+    if (bundled == null) return false
+
+    val hasCompleteFingerprints =
+        installedSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true &&
+            installedEngineSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true &&
+            bundled.sha256.matches(Regex("^[0-9a-fA-F]{64}$")) &&
+            bundled.engineSha256?.matches(Regex("^[0-9a-fA-F]{64}$")) == true
+
+    // Prefer content identity to the build-date label. This prevents re-extracting the
+    // ~455 MiB runtime when a daily manifest changes but both immutable assets are identical.
+    if (hasCompleteFingerprints) {
+        return !installedSha256.equals(bundled.sha256, ignoreCase = true) ||
+            !installedEngineSha256.equals(bundled.engineSha256, ignoreCase = true)
+    }
+
+    // Legacy installs have no content hashes; retain the previous version-based behavior.
+    return bundled.snapshotVersion != installedVersion
+}
 
 /**
  * bootSequence 决策(minAppVersion, P1 §3.1 / M3-6): 当前 App 是否被快照要求的最低版本阻断。
