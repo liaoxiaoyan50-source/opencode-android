@@ -18,17 +18,24 @@ package dev.opencode.mobile.ui
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -43,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -180,13 +188,19 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     var wakeHours by remember { mutableStateOf(context.getSharedPreferences("engine_settings", Context.MODE_PRIVATE).getInt("wake_lock_hours", 6).toFloat()) }
     var probeResult by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 14.dp),
+    ) {
         SimpleTopBar(title = "设置", onBack = onBack)
 
         SectionCard("官方 Web UI 缩放") {
             Text(
                 "当前缩放：${(webViewScale * 100f).roundToInt()}%",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.bodyMedium,
             )
             Slider(
                 value = webViewScale,
@@ -196,7 +210,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             )
             Text(
                 "默认 75%，可调范围 70%–150%。调整自动保存，返回主界面时应用。",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = { app.setWebViewScale(OfficialWebViewport.DEFAULT_SCALE) }) {
                 Text("恢复默认 75%")
@@ -300,7 +314,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
         // ── 卡 2: None 远程模式(P1 §3.4 / M2-3) ──
         SectionCard("None 远程模式") {
-            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("地址 http(s)://host[:port]") }, singleLine = true)
+            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("地址 http(s)://host[:port]") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             if (url.trim().startsWith("http://", ignoreCase = true)) {
                 // P1 §3.4: 明文 http 地址需 UI 警示
                 Text("⚠ 明文 http 将以未加密传输暴露密码与会话内容, 仅限可信内网, 建议 https",
@@ -415,9 +429,39 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
 @Composable
 private fun SectionCard(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f),
+        ),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 17.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(19.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Text(
+                    title,
+                    Modifier.padding(start = 10.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             content()
         }
     }
@@ -425,7 +469,10 @@ private fun SectionCard(title: String, content: @Composable androidx.compose.fou
 
 @Composable
 private fun ModeRow(label: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         RadioButton(selected = selected, onClick = onSelect)
         Text(label, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium)
     }
