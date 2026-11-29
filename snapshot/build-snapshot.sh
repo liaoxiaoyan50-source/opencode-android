@@ -272,6 +272,19 @@ EOF
 # 注：./workspace 与 ./root/.local/share/opencode 不预置目录 —— 两者均在 EXCLUDE_TAR
 # 中被剔除，运行期分别由宿主 bind（proot 虚拟层自动建）与 opencode 首启自建。
 
+# ─────────────────────── [4b] 清理构建噪声与可重建缓存 ───────────────────────
+# 这些文件由 apt/dpkg/ldconfig 的构建时间与执行顺序生成，不是运行时依赖。
+# 保留它们会导致同一份 Ubuntu/工具链内容每次打包都有不同 SHA-256，App 便可能
+# 仅因几条安装日志变化而重解压约 200 MiB rootfs + 270 MiB OpenCode 二进制。
+# apt/dpkg 后续在用户环境中运行时会按需重新创建日志；ldconfig aux-cache 可重建，
+# 但运行时使用的 /etc/ld.so.cache 必须保留。
+rm -rf \
+  "${ROOTFS}/var/log/apt"
+rm -f \
+  "${ROOTFS}/var/log/dpkg.log" \
+  "${ROOTFS}/var/log/alternatives.log" \
+  "${ROOTFS}/var/cache/ldconfig/aux-cache"
+
 # ───────────────────────── [5/6] 卸载 bind 并打包（参数冻结） ─────────────────────────
 echo "==> [5/6] 卸载 bind 并打包（tar 参数冻结：P1 §5.1）"
 # 必须先卸载再打包：bind 进来的 /proc /sys /dev 内容一旦进入 tar 即污染快照
