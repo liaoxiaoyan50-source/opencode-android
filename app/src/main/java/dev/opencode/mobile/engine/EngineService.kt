@@ -665,14 +665,16 @@ class EngineService : Service() {
             "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
         // Shared Android storage is mounted only when the user granted the system access permission.
-        val sharedStorageGranted = if (Build.VERSION.SDK_INT >= 30) {
-            android.os.Environment.isExternalStorageManager()
-        } else {
-            checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+        val storageRoot = android.os.Environment.getExternalStorageDirectory()
+        val sharedStorageGranted = hasSharedStorageAccess(
+            apiLevel = Build.VERSION.SDK_INT,
+            hasAllFilesAccess = Build.VERSION.SDK_INT >= 30 &&
+                android.os.Environment.isExternalStorageManager(),
+            canReadExternalStorage = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED,
+            canWriteExternalStorage = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED,
+        ) && storageRoot.isDirectory && storageRoot.canRead()
         // bind mount list: only include /sdcard if permission is granted.
         val binds = mutableListOf(
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
@@ -680,7 +682,7 @@ class EngineService : Service() {
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
         if (sharedStorageGranted) {
-            binds.addAll(listOf("-b", "/storage/emulated/0:/sdcard"))
+            binds.addAll(listOf("-b", "${storageRoot.absolutePath}:/sdcard"))
             // Create guest convenience link /root/sdcard -> /sdcard.
             runCatching {
                 val link = File(rootfs, "root/sdcard")

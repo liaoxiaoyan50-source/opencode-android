@@ -20,6 +20,8 @@ import android.view.WindowInsetsController
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,29 +59,26 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var app: AppController
-    private var gateStarted = false
+    private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
+    private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
     private var storageSettingsOpened = false
     private var batterySettingsOpened = false
     private var engineStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { beginStartupPermissionFlow() }
+        storagePermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { continuePermissionFlow() }
 
         // P3 §7.1 注入点①: startEngine 前设置 authJsonProvider(onCreate 早于下方 start 调用);
         // 回调返回 Keystore 解密的 auth.json 文本, 引擎层写 oc-auth(P1 §3.5 唯一写入者原则)
         Settings.authJsonProvider = { ctx -> KeyVault.buildAuthJson(ctx) }
 
         app = AppController(applicationContext, appScope)
-
-        // [安全/功能] API 33+ 运行时申请通知权限。Manifest 声明了 POST_NOTIFICATIONS,
-        // 但此前从不申请 → 引擎前台服务通知与 FAILED 诊断通知在真机上不可见。
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            runCatching {
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    REQ_POST_NOTIFICATIONS)
-            }
-        }
 
         setContent { OpenCodeTheme { AppRoot(app) } }
         // Apply immersive mode only after the first content view is installed and attached.
@@ -88,14 +87,24 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
                 configureImmersiveStatusBar(window)
             }
         }
+        // Request notification permission first; then gate startup on storage and battery settings.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            beginStartupPermissionFlow()
+        }
+    }
+
+    private fun beginStartupPermissionFlow() {
+        ensureStorageAccess()
     }
 
     override fun onResume() {
         super.onResume()
-        if (!gateStarted) {
-            gateStarted = true
-            ensureStorageAccess()
-        } else if (storageSettingsOpened) {
+        if (storageSettingsOpened) {
             storageSettingsOpened = false
             continuePermissionFlow()
         } else if (batterySettingsOpened) {
@@ -117,7 +126,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
             val perms = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE,
                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
             if (perms.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
-                requestPermissions(perms, REQ_STORAGE)
+                storagePermissionLauncher.launch(perms)
             } else continuePermissionFlow()
         } else continuePermissionFlow()
     }
@@ -134,11 +143,6 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
                     Uri.parse("package:$packageName")))
             }.onFailure { batterySettingsOpened = false; startEngineAfterPermissions() }
         } else startEngineAfterPermissions()
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_STORAGE) continuePermissionFlow()
     }
 
     private fun startEngineAfterPermissions() {
@@ -169,7 +173,6 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     private companion object {
         const val REQ_POST_NOTIFICATIONS = 100
-        const val REQ_STORAGE = 101
     }
 }
 

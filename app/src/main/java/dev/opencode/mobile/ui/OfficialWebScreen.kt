@@ -140,6 +140,13 @@ internal fun OfficialWebScreen(
                                 settings.allowContentAccess = false
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.javaScriptCanOpenWindowsAutomatically = false
+                                // Use the official responsive viewport; disable user zoom controls.
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = false
+                                settings.setSupportZoom(false)
+                                settings.builtInZoomControls = false
+                                settings.displayZoomControls = false
+                                settings.textZoom = 100
                                 // Keep upstream responsive layout at device width; disable user zoom.
                                 settings.setSupportZoom(false)
                                 settings.builtInZoomControls = false

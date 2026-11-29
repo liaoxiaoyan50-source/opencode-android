@@ -106,3 +106,16 @@ internal object SelfHeal {
         return null
     }
 }
+
+
+/** Shared storage access policy across Android releases. */
+internal fun hasSharedStorageAccess(
+    apiLevel: Int,
+    hasAllFilesAccess: Boolean,
+    canReadExternalStorage: Boolean,
+    canWriteExternalStorage: Boolean,
+): Boolean = when {
+    apiLevel >= 30 -> hasAllFilesAccess
+    apiLevel >= 23 -> canReadExternalStorage && canWriteExternalStorage
+    else -> true
+}

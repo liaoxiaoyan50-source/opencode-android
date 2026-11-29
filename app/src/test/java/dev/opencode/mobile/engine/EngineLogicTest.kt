@@ -41,6 +41,21 @@ class EngineLogicTest {
         assertEquals(0, compareSemver("2.0.0", "2.0.0"))
     }
 
+    @Test
+    fun `shared storage requires all files access on Android 11 and newer`() {
+        assertTrue(hasSharedStorageAccess(30, true, false, false))
+        assertFalse(hasSharedStorageAccess(30, false, true, true))
+        assertFalse(hasSharedStorageAccess(35, false, true, true))
+    }
+
+    @Test
+    fun `shared storage requires legacy read and write permissions on Android 10 and older with runtime permissions`() {
+        assertTrue(hasSharedStorageAccess(29, false, true, true))
+        assertFalse(hasSharedStorageAccess(29, false, true, false))
+        assertFalse(hasSharedStorageAccess(26, false, false, true))
+        assertTrue(hasSharedStorageAccess(22, false, false, false))
+    }
+
     // ── SelfHeal.match ──────────────────────────────────────────────
 
     @Test
