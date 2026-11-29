@@ -46,7 +46,7 @@ name: release
 
 on:
   push:
-    branches: [main]        # 自动冒烟主触发: 推 main 即跑, 无需任何 token
+    branches: [main, "upgrade/opencode-v2.4.2"] # 临时纳入开发分支验证本轮存储扫描改动
     tags: ["v*"]            # 正式发布入口 (P1 §5.5); branches 与 tags 为 OR 语义
   pull_request:
     branches: [main]        # upgrade branch PR compile/test
