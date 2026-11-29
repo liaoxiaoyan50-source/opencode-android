@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -194,7 +195,12 @@ fun AppRoot(app: AppController) {
     BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
 
     // Hide only the top status-bar inset; keep the bottom system navigation/gesture area clear.
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding(),
+    ) {
         when (nav) {
             Nav.Web -> OfficialWebScreen(
                 client = client,
