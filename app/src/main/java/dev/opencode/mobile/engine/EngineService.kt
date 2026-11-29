@@ -334,6 +334,10 @@ class EngineService : Service() {
     }
 
     private suspend fun bootSequenceInner() {
+        // Restore/clean any interrupted rootfs directory swap before CLI rollback or install checks.
+        runCatching { installer.recoverInterruptedInstall() }
+            .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
+
         // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
         if (OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
             appendEngineNote("[${now()}] [update] 检测到未提交更新备份，已回滚旧 CLI")
@@ -350,7 +354,12 @@ class EngineService : Service() {
                     "当前 App ${appVersionName()}。请升级 App 后再启动本地引擎(P1 §3.1)。")
         }
         val installed = installer.installedVersion()
-        val needsInstall = needsSnapshotInstall(installed, bundled)
+        val needsInstall = needsSnapshotInstall(
+            installedVersion = installed,
+            bundled = bundled,
+            installedSha256 = installer.installedSha256(),
+            installedEngineSha256 = installer.installedEngineSha256(),
+        )
         if (needsInstall) {
             if (installed != null && bundled != null) {
                 appendEngineNote(
