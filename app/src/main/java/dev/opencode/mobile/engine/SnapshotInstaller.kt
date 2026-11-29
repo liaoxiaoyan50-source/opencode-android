@@ -215,13 +215,25 @@ class SnapshotInstaller(
                                 continue
                             }
                             entry.isLink -> {
-                                val src = File(tmpDir, entry.linkName).canonicalFile
-                                target.parentFile?.mkdirs()
-                                if (src.exists()) {
-                                    if (target.exists()) target.delete()
-                                    runCatching { java.nio.file.Files.createLink(target.toPath(), src.toPath()) }
-                                        .onFailure { src.copyTo(target, overwrite = true) }
+                                // A hard-link source is an independent archive path and must be
+                                // checked just like the destination. Without this guard, a crafted
+                                // linkName such as ../../host-file could link host-visible files
+                                // into the app-owned guest rootfs.
+                                val src = File(canonicalRoot, entry.linkName).canonicalFile
+                                val sourceInsideRoot = src == canonicalRoot ||
+                                    src.path.startsWith(canonicalRoot.path + File.separator)
+                                if (!sourceInsideRoot) {
+                                    throw SecurityException("快照硬链接源路径越界: ${entry.linkName}")
                                 }
+                                if (!src.isFile) {
+                                    throw IllegalStateException("快照硬链接源文件不存在或不是普通文件: ${entry.linkName}")
+                                }
+                                target.parentFile?.mkdirs()
+                                if (target.exists() && !target.delete()) {
+                                    throw IllegalStateException("无法覆盖快照硬链接目标: ${target.absolutePath}")
+                                }
+                                runCatching { java.nio.file.Files.createLink(target.toPath(), src.toPath()) }
+                                    .onFailure { src.copyTo(target, overwrite = true) }
                                 continue
                             }
                             entry.isCharacterDevice || entry.isBlockDevice || entry.isFIFO -> continue
