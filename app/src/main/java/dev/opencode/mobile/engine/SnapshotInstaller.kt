@@ -91,13 +91,53 @@ class SnapshotInstaller(
     private val metaFile: File get() = dirs.metaFile
 
     /** 当前已装快照版本; 无快照或 state!=ready 返回 null(触发重装) */
-    fun installedVersion(): String? {
-        if (!metaFile.exists()) return null
-        val meta = metaFile.readText()
-        if (!meta.contains("\"state\":\"ready\"") && !meta.contains("\"state\": \"ready\"")) return null
-        // 骨架编译错误修复: groupValues 为 List<String>, takeIf 后是 List<String>?,
-        // 与返回类型 String? 不匹配; 取第 1 捕获组(snapshotVersion 值)即为作者本意
-        return Regex("\"snapshotVersion\"\\s*:\\s*\"([^\"]+)\"").find(meta)?.groupValues?.getOrNull(1)
+    fun installedVersion(): String? = readyMetaField(dirs.rootfs, "snapshotVersion")
+
+    /** 已安装 rootfs 资产的压缩包 SHA-256；旧版元数据没有该字段时返回 null。 */
+    fun installedSha256(): String? = readyMetaField(dirs.rootfs, "sha256")
+
+    /** 已安装 OpenCode 二进制资产的压缩包 SHA-256；旧版元数据没有该字段时返回 null。 */
+    fun installedEngineSha256(): String? = readyMetaField(dirs.rootfs, "engineSha256")
+
+    private fun readyMetaField(directory: File, key: String): String? = runCatching {
+        val file = File(directory, ".snapshot-meta.json")
+        if (!file.isFile) return@runCatching null
+        val meta = file.readText()
+        if (!Regex("\\"state\\"\\s*:\\s*\\"ready\\"").containsMatchIn(meta)) {
+            return@runCatching null
+        }
+        Regex("\\"" + Regex.escape(key) + "\\"\\s*:\\s*\\"([^\\"]+)\\"")
+            .find(meta)?.groupValues?.getOrNull(1)
+    }.getOrNull()
+
+    /**
+     * Recover a process interruption during the rootfs directory swap.
+     * A ready rootfs wins; otherwise a ready rootfs.old is restored before a new install
+     * can discard it. Incomplete staging data is never treated as installed.
+     *
+     * Call only while the engine is stopped (service boot / installer entry).
+     */
+    fun recoverInterruptedInstall(): Boolean {
+        val currentReady = installedVersion() != null
+        val backupReady = readyMetaField(dirs.old, "snapshotVersion") != null
+        var restored = false
+
+        if (!currentReady && backupReady) {
+            if (rootfsDir.exists() && !rootfsDir.deleteRecursively()) {
+                throw IllegalStateException("无法移除中断安装留下的无效 rootfs")
+            }
+            if (!dirs.old.renameTo(rootfsDir)) {
+                throw IllegalStateException("无法从 rootfs.old 恢复上一个可用快照")
+            }
+            restored = true
+        } else if (currentReady && dirs.old.exists() && !dirs.old.deleteRecursively()) {
+            throw IllegalStateException("快照已就绪，但无法清理过期 rootfs.old")
+        }
+
+        if (tmpDir.exists() && !tmpDir.deleteRecursively()) {
+            throw IllegalStateException("无法清理未完成的 rootfs.tmp 暂存目录")
+        }
+        return restored
     }
 
     /**
@@ -114,23 +154,21 @@ class SnapshotInstaller(
         beforeCommit: (File) -> Unit = {},
         onProgress: (InstallProgress) -> Unit = {},
     ): Unit = withContext(Dispatchers.IO) {
-        // [0] 清理上一次的半成品: state!=ready 视为脏数据
-        if (rootfsDir.exists() && installedVersion() == null) rootfsDir.deleteRecursively()
-        if (tmpDir.exists()) tmpDir.deleteRecursively()
-        tmpDir.mkdirs()
+        // Recover a prior interrupted directory swap before deciding whether user data can migrate.
+        recoverInterruptedInstall()
+        if (rootfsDir.exists() && installedVersion() == null && !rootfsDir.deleteRecursively()) {
+            throw IllegalStateException("无法清理未完成的 rootfs")
+        }
 
-        // [1a] 第一遍: 对【压缩包字节流】计算 SHA-256 —— 口径必须与 CI 一致:
-        // build-snapshot.sh:266 用 `sha256sum <tar.gz>` 对压缩文件计算, manifest.sha256 即压缩包哈希。
-        // [P0-1f 契约级修复] 原实现对【解压后内容】计算哈希(注释自述"哈希只能对解压流同步计算"),
-        // 与 CI 口径完全不符 → 生产快照的校验必然失败, full 变体永远装不上快照。
-        // 本 bug 由 PR7 单测暴露(测试按 CI 口径造数据, 安装器按解压流校验, 8 用例全红)。
-        // 代价: 需两遍流(openStream 工厂支持重开); 收益: 口径正确 + Verifying 进度真实可用。
+        // [1a] 对压缩包全文计算 SHA-256，口径与 CI sha256sum 一致。
+        // 校验通过前不创建 rootfs.tmp，防止下载损坏时留下大体积展开目录。
         val digest = MessageDigest.getInstance("SHA-256")
         openStream().use { raw ->
             val buf = ByteArray(64 * 1024)
             var read = 0L
             while (true) {
-                val n = raw.read(buf); if (n < 0) break
+                val n = raw.read(buf)
+                if (n < 0) break
                 digest.update(buf, 0, n)
                 read += n
                 if (totalBytes > 0) onProgress(InstallProgress.Verifying(read, totalBytes))
@@ -141,107 +179,129 @@ class SnapshotInstaller(
             throw IllegalStateException("SHA-256 不匹配: 期望 ${manifest.sha256}, 实际 $actual")
         }
 
-        // [1b] 第二遍: 解压(哈希已在第一遍确认, 此处纯解压)
-        var files = 0L
-        openStream().use { raw ->
-            val gz = GZIPInputStream(raw.buffered(1 shl 16))
-            TarArchiveInputStream(gz).use { tar ->
-                while (true) {
-                    val entry = tar.nextTarEntry ?: break
-                    // Canonicalize the staging root once and compare canonical paths on both
-                    // sides. Android filesDir may be reached through a symlink alias; a valid
-                    // tar root entry ("." / "./") then resolves to canonicalRoot and must be
-                    // accepted, while traversal remains outside the canonical root.
-                    val canonicalRoot = tmpDir.canonicalFile
-                    val target = File(canonicalRoot, entry.name).canonicalFile
-                    val insideRoot = target == canonicalRoot ||
-                        target.path.startsWith(canonicalRoot.path + File.separator)
-                    if (!insideRoot) {
-                        throw SecurityException("快照包含非法路径: ${entry.name}")
-                    }
-                    if (entry.isDirectory) { target.mkdirs(); continue }
-                    // [P0-symlink 修复] tar 保留符号链接(build-snapshot.sh 的 tar 未加
-                    // --dereference), Ubuntu rootfs 含大量 symlink(usrmerge 的 /bin->usr/bin、
-                    // /lib->usr/lib、/etc/alternatives/* 等)。原实现把非目录条目一律按普通
-                    // 文件写入, symlink 条目 size=0 → 被写成【空文件】→ 装出的 rootfs 损坏
-                    // (shell/二进制路径失效)。此处按条目类型分别还原。
-                    when {
-                        entry.isSymbolicLink -> {
-                            target.parentFile?.mkdirs()
-                            if (target.exists()) target.delete()
-                            java.nio.file.Files.createSymbolicLink(
-                                target.toPath(), java.nio.file.Paths.get(entry.linkName))
+        // [1b] 只有校验成功后才创建 staging rootfs。
+        if (!tmpDir.mkdirs() && !tmpDir.isDirectory) {
+            throw IllegalStateException("无法创建快照暂存目录: ${tmpDir.absolutePath}")
+        }
+
+        var committed = false
+        try {
+            // [1c] 解压。canonical root 与 64 KiB 缓冲区整包复用，减少文件级重复开销。
+            var files = 0L
+            val canonicalRoot = tmpDir.canonicalFile
+            val extractionBuffer = ByteArray(64 * 1024)
+            openStream().use { raw ->
+                val gz = GZIPInputStream(raw.buffered(1 shl 16))
+                TarArchiveInputStream(gz).use { tar ->
+                    while (true) {
+                        val entry = tar.nextTarEntry ?: break
+                        val target = File(canonicalRoot, entry.name).canonicalFile
+                        val insideRoot = target == canonicalRoot ||
+                            target.path.startsWith(canonicalRoot.path + File.separator)
+                        if (!insideRoot) {
+                            throw SecurityException("快照包含非法路径: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            target.mkdirs()
                             continue
                         }
-                        entry.isLink -> { // 硬链接(LF_LINK)
-                            val src = File(tmpDir, entry.linkName).canonicalFile
-                            target.parentFile?.mkdirs()
-                            if (src.exists()) {
+                        // Restore Ubuntu symlinks/hardlinks instead of creating empty files.
+                        when {
+                            entry.isSymbolicLink -> {
+                                target.parentFile?.mkdirs()
                                 if (target.exists()) target.delete()
-                                runCatching { java.nio.file.Files.createLink(target.toPath(), src.toPath()) }
-                                    .onFailure { src.copyTo(target, overwrite = true) }
+                                java.nio.file.Files.createSymbolicLink(
+                                    target.toPath(), java.nio.file.Paths.get(entry.linkName))
+                                continue
                             }
-                            continue
+                            entry.isLink -> {
+                                val src = File(tmpDir, entry.linkName).canonicalFile
+                                target.parentFile?.mkdirs()
+                                if (src.exists()) {
+                                    if (target.exists()) target.delete()
+                                    runCatching { java.nio.file.Files.createLink(target.toPath(), src.toPath()) }
+                                        .onFailure { src.copyTo(target, overwrite = true) }
+                                }
+                                continue
+                            }
+                            entry.isCharacterDevice || entry.isBlockDevice || entry.isFIFO -> continue
                         }
-                        entry.isCharacterDevice || entry.isBlockDevice || entry.isFIFO ->
-                            continue // 设备节点/FIFO 不应出现在 rootfs; 跳过而非误写成普通文件
-                    }
-                    target.parentFile?.mkdirs()
-                    java.io.FileOutputStream(target).use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = tar.read(buf); if (n < 0) break
-                            out.write(buf, 0, n)
+
+                        target.parentFile?.mkdirs()
+                        java.io.FileOutputStream(target).use { out ->
+                            while (true) {
+                                val n = tar.read(extractionBuffer)
+                                if (n < 0) break
+                                out.write(extractionBuffer, 0, n)
+                            }
                         }
+                        chmod(target, entry.mode)
+                        if (++files % 512L == 0L) onProgress(InstallProgress.Extracting(files.toInt()))
                     }
-                    // 恢复权限位: proot 不强制要求 x 权限(ptrace 模拟 execve),
-                    // 但 qemu 降级模式和用户手动进入容器时需要, 全部按 tar 原样恢复
-                    chmod(target, entry.mode)
-                    if (++files % 512L == 0L) onProgress(InstallProgress.Extracting(files.toInt()))
                 }
             }
-        }
-        onProgress(InstallProgress.Finishing)
+            onProgress(InstallProgress.Finishing)
 
-        // [2] 升级场景: 把旧 rootfs 里的运行期数据搬进新 rootfs(会话库/用户工作区)
-        if (rootfsDir.exists()) migrateUserDirs(rootfsDir, tmpDir)
+            // [2] Upgrade migration: preserve sessions and config from the existing rootfs.
+            if (rootfsDir.exists()) migrateUserDirs(rootfsDir, tmpDir)
 
-        // [2b] Install separately verified runtime components before commit. Any failure
-        // leaves the current rootfs untouched and prevents a false "ready" marker.
-        beforeCommit(tmpDir)
+            // [3] Install separately verified runtime components before committing anything.
+            beforeCommit(tmpDir)
 
-        // [3] 原子替换: 同分区 rename
-        //
-        // [P1-2 修复] File.renameTo() 失败时返回 false 而不抛异常。原实现不检查返回值,
-        // 无条件写 state=ready → rename 失败时会写出指向空/残缺目录的"假 ready",
-        // 下次启动跳过安装, 引擎永远起不来且日志无线索。现逐步校验, 失败即抛异常。
-        val oldDir = dirs.old
-        if (oldDir.exists()) oldDir.deleteRecursively()   // 清上次残留, 避免 rename 目标已存在
-        if (rootfsDir.exists()) {
-            if (!rootfsDir.renameTo(oldDir)) {
+            // [4] Ready metadata is written inside staging so the directory rename commits
+            // the tree and its metadata atomically. It also records content fingerprints:
+            // changing build date alone no longer forces a full rootfs+engine reinstall.
+            writeReadyMetadata(tmpDir, manifest)
+
+            // [5] Atomic directory replacement. Keep rootfs.old until the new rootfs has
+            // been moved into place and its ready marker has been verified.
+            val oldDir = dirs.old
+            if (oldDir.exists() && !oldDir.deleteRecursively()) {
+                throw IllegalStateException("无法清理上次快照备份: ${oldDir.absolutePath}")
+            }
+            if (rootfsDir.exists() && !rootfsDir.renameTo(oldDir)) {
                 throw IllegalStateException(
-                    "旧 rootfs 重命名失败: ${rootfsDir.absolutePath} -> ${oldDir.absolutePath}。" +
-                        "已中止安装以避免丢失会话库。")
+                    "旧 rootfs 重命名失败: ${rootfsDir.absolutePath} -> ${oldDir.absolutePath}。已中止安装以避免丢失会话库。"
+                )
+            }
+            if (!tmpDir.renameTo(rootfsDir)) {
+                val restored = oldDir.exists() && oldDir.renameTo(rootfsDir)
+                throw IllegalStateException(
+                    "快照原子落位失败: ${tmpDir.absolutePath} -> ${rootfsDir.absolutePath}。" +
+                        if (restored) "已回滚到旧快照。" else "旧快照保留在 rootfs.old，下一次启动将自动恢复。"
+                )
+            }
+            check(rootfsDir.isDirectory && installedVersion() != null) {
+                "新 rootfs 落位后 ready metadata 校验失败，旧快照仍保留在 rootfs.old"
+            }
+            committed = true
+
+            // A failure to remove the old copy is retried by recoverInterruptedInstall on next boot.
+            runCatching { oldDir.deleteRecursively() }
+            onProgress(InstallProgress.Done(manifest?.snapshotVersion ?: "unknown"))
+        } finally {
+            // Also runs for coroutine cancellation, extraction failures and beforeCommit failures.
+            // If the final rename already succeeded tmpDir no longer exists.
+            if (!committed && tmpDir.exists()) {
+                runCatching { tmpDir.deleteRecursively() }
             }
         }
-        if (!tmpDir.renameTo(rootfsDir)) {
-            val restored = oldDir.exists() && oldDir.renameTo(rootfsDir)
-            throw IllegalStateException(
-                "快照原子落位失败: ${tmpDir.absolutePath} -> ${rootfsDir.absolutePath}。" +
-                    if (restored) "已回滚到旧快照。" else "且旧快照回滚失败, 需清空后重试。")
-        }
-        oldDir.deleteRecursively()
+    }
 
-        // [4] 幂等标记: state=ready 是"安装完成"的唯一事实来源
-        // 只有确认 rootfs 真实存在后才允许写 ready(否则 meta 指向不存在的目录)
-        check(rootfsDir.isDirectory) {
-            "落位后 rootfs 不存在或非目录: ${rootfsDir.absolutePath} — 拒绝写入 ready 标记"
-        }
-        metaFile.writeText(
-            """{"snapshotVersion":"${manifest?.snapshotVersion ?: "unknown"}",""" +
-            """"ocVersion":"${manifest?.ocVersion ?: "unknown"}","state":"ready"}"""
+    /** Write metadata inside staging; only checksummed values from the manifest are persisted. */
+    private fun writeReadyMetadata(directory: File, manifest: SnapshotManifest?) {
+        val fields = mutableListOf(
+            "\"snapshotVersion\":\"${manifest?.snapshotVersion ?: "unknown"}\"",
+            "\"ocVersion\":\"${manifest?.ocVersion ?: "unknown"}\"",
+            "\"state\":\"ready\"",
         )
-        onProgress(InstallProgress.Done(manifest?.snapshotVersion ?: "unknown"))
+        manifest?.sha256?.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }?.let {
+            fields += "\"sha256\":\" ${it.lowercase()}\"".replace("\\":\\\" \"", "\\":\\\"")
+        }
+        manifest?.engineSha256?.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }?.let {
+            fields += "\"engineSha256\":\"${it.lowercase()}\""
+        }
+        File(directory, ".snapshot-meta.json").writeText(fields.joinToString(",", "{", "}"))
     }
 
     /** 运行期数据搬移: 会话库(SQLite)与配置不在快照包内, 升级时从旧 rootfs 平移 */
