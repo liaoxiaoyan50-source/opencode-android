@@ -10,6 +10,10 @@
 package dev.opencode.mobile.ui
 
 import android.os.Bundle
+import android.os.Environment
+import android.os.PowerManager
+import android.content.Intent
+import android.net.Uri
 import android.view.Window
 import android.view.WindowInsets as AndroidWindowInsets
 import android.view.WindowInsetsController
@@ -53,6 +57,10 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var app: AppController
+    private var gateStarted = false
+    private var storageSettingsOpened = false
+    private var batterySettingsOpened = false
+    private var engineStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,19 +81,72 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
             }
         }
 
-        // M1-1: 本地模式开 App 自动拉引擎(Failed 终态不自动重启, 避免 D8 10 分钟窗内空转)
-        if (app.engineMode.value == AppController.MODE_LOCAL &&
-            EngineBus.state.value is EngineState.Stopped
-        ) {
-            EngineService.start(this) // P3 §7.1: companion start/stop
-        }
-
         setContent { OpenCodeTheme { AppRoot(app) } }
         // Apply immersive mode only after the first content view is installed and attached.
         window.decorView.post {
             if (hasWindowFocus() && !isFinishing && !isDestroyed) {
                 configureImmersiveStatusBar(window)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!gateStarted) {
+            gateStarted = true
+            ensureStorageAccess()
+        } else if (storageSettingsOpened) {
+            storageSettingsOpened = false
+            continuePermissionFlow()
+        } else if (batterySettingsOpened) {
+            batterySettingsOpened = false
+            startEngineAfterPermissions()
+        }
+    }
+
+    private fun ensureStorageAccess() {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            if (!Environment.isExternalStorageManager()) {
+                storageSettingsOpened = true
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                }.onFailure { storageSettingsOpened = false; continuePermissionFlow() }
+            } else continuePermissionFlow()
+        } else if (android.os.Build.VERSION.SDK_INT >= 23) {
+            val perms = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (perms.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                requestPermissions(perms, REQ_STORAGE)
+            } else continuePermissionFlow()
+        } else continuePermissionFlow()
+    }
+
+    private fun continuePermissionFlow() {
+        val prefs = getSharedPreferences("startup_permissions", MODE_PRIVATE)
+        val power = getSystemService(PowerManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 23 && !power.isIgnoringBatteryOptimizations(packageName)
+            && !prefs.getBoolean("battery_prompted", false)) {
+            prefs.edit().putBoolean("battery_prompted", true).apply()
+            batterySettingsOpened = true
+            runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")))
+            }.onFailure { batterySettingsOpened = false; startEngineAfterPermissions() }
+        } else startEngineAfterPermissions()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE) continuePermissionFlow()
+    }
+
+    private fun startEngineAfterPermissions() {
+        if (engineStarted) return
+        engineStarted = true
+        if (app.engineMode.value == AppController.MODE_LOCAL &&
+            EngineBus.state.value is EngineState.Stopped) {
+            EngineService.start(this)
         }
     }
 
@@ -108,6 +169,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     private companion object {
         const val REQ_POST_NOTIFICATIONS = 100
+        const val REQ_STORAGE = 101
     }
 }
 
