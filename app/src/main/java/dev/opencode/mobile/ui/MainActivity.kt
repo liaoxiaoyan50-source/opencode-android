@@ -11,7 +11,7 @@ package dev.opencode.mobile.ui
 
 import android.os.Bundle
 import android.view.Window
-import android.view.WindowInsets
+import android.view.WindowInsets as AndroidWindowInsets
 import android.view.WindowInsetsController
 import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -189,7 +190,7 @@ internal fun configureImmersiveStatusBar(window: Window) {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     if (android.os.Build.VERSION.SDK_INT >= 30) {
         window.insetsController?.let { controller ->
-            controller.hide(WindowInsets.Type.statusBars())
+            controller.hide(AndroidWindowInsets.Type.statusBars())
             controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     } else {
