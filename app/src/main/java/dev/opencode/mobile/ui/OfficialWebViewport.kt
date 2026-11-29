@@ -25,7 +25,7 @@ internal object OfficialWebViewport {
             <html lang="en">
             <head>
               <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+              <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
               <style>
                 html, body, #viewport {
                   width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
