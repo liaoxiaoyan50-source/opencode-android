@@ -20,6 +20,19 @@ class OfficialWebViewportTest {
     }
 
     @Test
+    fun viewportRequestsLayoutResizeWhenTheSoftKeyboardOpens() {
+        val html = OfficialWebViewport.html(
+            "http://127.0.0.1:49375/auth/connect/one-time-code",
+            0.75f,
+        )
+
+        assertTrue(
+            html.contains("interactive-widget=resizes-content"),
+            "The outer WebView viewport must resize its layout when the IME opens",
+        )
+    }
+
+    @Test
     fun iframeUsesCssTransformAndCompensatesItsViewport() {
         val html = OfficialWebViewport.html(
             "http://127.0.0.1:49375/auth/connect/one-time-code",
