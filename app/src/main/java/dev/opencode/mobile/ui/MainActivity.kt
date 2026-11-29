@@ -50,7 +50,6 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureImmersiveStatusBar(window)
 
         // P3 §7.1 注入点①: startEngine 前设置 authJsonProvider(onCreate 早于下方 start 调用);
         // 回调返回 Keystore 解密的 auth.json 文本, 引擎层写 oc-auth(P1 §3.5 唯一写入者原则)
@@ -76,6 +75,24 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
         }
 
         setContent { OpenCodeTheme { AppRoot(app) } }
+        // Apply immersive mode only after the first content view is installed and attached.
+        window.decorView.post {
+            if (hasWindowFocus() && !isFinishing && !isDestroyed) {
+                configureImmersiveStatusBar(window)
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isFinishing && !isDestroyed) {
+            // Re-apply after returning from system UI / permission dialogs.
+            window.decorView.post {
+                if (hasWindowFocus() && !isFinishing && !isDestroyed) {
+                    configureImmersiveStatusBar(window)
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
