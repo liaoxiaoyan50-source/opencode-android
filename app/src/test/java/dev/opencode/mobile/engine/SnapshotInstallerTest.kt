@@ -145,6 +145,7 @@ class SnapshotInstallerTest {
         assertTrue(caught!!.message!!.contains("SHA-256"))
         assertNull(installer.installedVersion(), "失败后绝不能是 ready")
         assertTrue(!installer.dirs.metaFile.exists(), "meta 文件不能存在")
+        assertTrue(!File(base, "rootfs.tmp").exists(), "SHA 校验失败后必须清理空的 staging 目录")
     }
 
     // ── 3. 路径穿越 ──
@@ -292,6 +293,10 @@ class SnapshotInstallerTest {
 
         assertEquals("v-old", installer.installedVersion())
         assertEquals("old-rootfs", File(installer.rootfsDir, "marker").readText())
+        assertTrue(
+            !File(base, "rootfs.tmp").exists(),
+            "组件安装失败后必须删除 staging rootfs，不能残留数百 MiB 的临时目录",
+        )
     }
 
 }
