@@ -55,7 +55,6 @@ import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -274,6 +273,9 @@ class EngineService : Service() {
     // PRoot 普通临时文件目录。可执行 loader 单独随 APK 放在 nativeLibraryDir，
     // 不得释放到这里（Android untrusted_app 的 W^X 策略禁止从 app-writable cache exec）。
     private val prootTmpDir: File get() = File(cacheDir, "proot")
+    private val engineLog by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        BoundedLogFile(File(filesDir, "engine.log"), maxBytes = LOG_CAP_BYTES)
+    }
 
     // ── Service 入口 ─────────────────────────────────────────────
 
@@ -769,35 +771,25 @@ class EngineService : Service() {
 
     // ── 引擎日志(L2 读尾部判定; FAILED 诊断引用; 口令永不落日志) ──
 
-    /** 引擎 stdout/stderr → engine.log(追加模式, 各轮以分隔行隔开; 上限 5MB 截断保留尾部) */
+    /** 引擎 stdout/stderr → engine.log；运行期间持续限制文件体积，并保留最近日志尾部。 */
     private fun pumpEngineLog(proc: Process, mode: ExecMode, port: Int): Job =
         scope.launch(Dispatchers.IO) {
             try {
-                val log = File(filesDir, "engine.log")
-                rotateIfNeeded(log)
+                engineLog.trimIfNeeded()
                 appendEngineNote("──── [${now()}] attempt mode=$mode port=$port (Basic Auth 口令不记录) ────")
-                proc.inputStream.buffered().use { src ->
-                    FileOutputStream(log, true).buffered().use { dst -> src.copyTo(dst) }
+                proc.inputStream.buffered(64 * 1024).use { src ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = src.read(buffer)
+                        if (count < 0) break
+                        engineLog.append(buffer, count)
+                    }
                 }
             } catch (_: Exception) { /* 流随进程退出关闭, 正常路径 */ }
         }
 
     private fun appendEngineNote(line: String) {
-        runCatching { File(filesDir, "engine.log").appendText(line + "\n") }
-    }
-
-    /** 日志滚动: 超过 5MB 截断保留尾部一半(UTF-8 边界可能截半字符, 对诊断无碍) */
-    private fun rotateIfNeeded(log: File) {
-        runCatching {
-            val len = log.length()
-            if (len <= LOG_CAP_BYTES) return
-            val keep = (LOG_CAP_BYTES / 2).toInt()
-            RandomAccessFile(log, "r").use { raf ->
-                raf.seek(len - keep)
-                val tail = ByteArray(keep); raf.readFully(tail)
-                log.writeText(String(tail, Charsets.UTF_8))
-            }
-        }
+        runCatching { engineLog.appendLine(line) }
     }
 
     /** 读 engine.log 尾部 n 字节(L2 自愈读 4KB, P1 §3.2) */
