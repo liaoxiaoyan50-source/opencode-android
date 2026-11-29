@@ -11,6 +11,7 @@ class StorageUsageReportTest {
     fun `directory size counts regular files once and does not follow symlinks`() {
         val root = Files.createTempDirectory("storage-size").toFile()
         val outside = Files.createTempFile("storage-outside", ".bin").toFile()
+        outside.writeBytes(ByteArray(64))
         try {
             File(root, "nested").apply { mkdirs() }
             File(root, "nested/a.bin").writeBytes(ByteArray(32))
