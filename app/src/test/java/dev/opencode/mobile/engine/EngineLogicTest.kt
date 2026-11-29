@@ -43,17 +43,23 @@ class EngineLogicTest {
 
     @Test
     fun `shared storage requires all files access on Android 11 and newer`() {
-        assertTrue(hasSharedStorageAccess(30, true, false, false))
-        assertFalse(hasSharedStorageAccess(30, false, true, true))
-        assertFalse(hasSharedStorageAccess(35, false, true, true))
+        assertTrue(hasSharedStorageAccess(30, { true }, { false }, { false }))
+        assertFalse(hasSharedStorageAccess(30, { false }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(35, { false }, { true }, { true }))
     }
 
     @Test
     fun `shared storage requires legacy read and write permissions on Android 10 and older with runtime permissions`() {
-        assertTrue(hasSharedStorageAccess(29, false, true, true))
-        assertFalse(hasSharedStorageAccess(29, false, true, false))
-        assertFalse(hasSharedStorageAccess(26, false, false, true))
-        assertTrue(hasSharedStorageAccess(22, false, false, false))
+        assertTrue(hasSharedStorageAccess(29, { false }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(29, { false }, { true }, { false }))
+        assertFalse(hasSharedStorageAccess(26, { false }, { false }, { true }))
+        assertTrue(hasSharedStorageAccess(22, { false }, { false }, { false }))
+    }
+
+    @Test
+    fun `permission probe exceptions fail closed without blocking engine startup`() {
+        assertFalse(hasSharedStorageAccess(35, { error("framework probe unavailable") }, { true }, { true }))
+        assertFalse(hasSharedStorageAccess(29, { false }, { true }, { error("permission probe unavailable") }))
     }
 
     // ── SelfHeal.match ──────────────────────────────────────────────

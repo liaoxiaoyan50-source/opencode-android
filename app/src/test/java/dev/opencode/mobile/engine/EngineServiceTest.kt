@@ -40,6 +40,7 @@ class EngineServiceTest {
         assertTrue(cmd.contains("49375"), "缺端口")
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")
+        assertTrue(cmd.none { it.endsWith(":/sdcard") }, "未经授权不得暴露 /sdcard")
     }
 
     @Test

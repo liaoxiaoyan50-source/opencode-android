@@ -111,11 +111,15 @@ internal object SelfHeal {
 /** Shared storage access policy across Android releases. */
 internal fun hasSharedStorageAccess(
     apiLevel: Int,
-    hasAllFilesAccess: Boolean,
-    canReadExternalStorage: Boolean,
-    canWriteExternalStorage: Boolean,
+    hasAllFilesAccess: () -> Boolean,
+    canReadExternalStorage: () -> Boolean,
+    canWriteExternalStorage: () -> Boolean,
 ): Boolean = when {
-    apiLevel >= 30 -> hasAllFilesAccess
-    apiLevel >= 23 -> canReadExternalStorage && canWriteExternalStorage
+    // Framework permission probes may be unavailable in Robolectric or restricted ROMs.
+    // Fail closed: keep startup working, but never create an unauthorized shared-storage bind.
+    apiLevel >= 30 -> runCatching { hasAllFilesAccess() }.getOrDefault(false)
+    apiLevel >= 23 -> runCatching {
+        canReadExternalStorage() && canWriteExternalStorage()
+    }.getOrDefault(false)
     else -> true
 }

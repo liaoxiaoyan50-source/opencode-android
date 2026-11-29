@@ -668,12 +668,15 @@ class EngineService : Service() {
         val storageRoot = android.os.Environment.getExternalStorageDirectory()
         val sharedStorageGranted = hasSharedStorageAccess(
             apiLevel = Build.VERSION.SDK_INT,
-            hasAllFilesAccess = Build.VERSION.SDK_INT >= 30 &&
-                android.os.Environment.isExternalStorageManager(),
-            canReadExternalStorage = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED,
-            canWriteExternalStorage = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED,
+            hasAllFilesAccess = { android.os.Environment.isExternalStorageManager() },
+            canReadExternalStorage = {
+                checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+            canWriteExternalStorage = {
+                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
         ) && storageRoot.isDirectory && storageRoot.canRead()
         // bind mount list: only include /sdcard if permission is granted.
         val binds = mutableListOf(
