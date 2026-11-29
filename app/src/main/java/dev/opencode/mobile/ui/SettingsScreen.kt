@@ -220,7 +220,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
         SectionCard("OpenCode CLI 更新") {
             Text(
                 runningVersion?.let { "当前本地 CLI：v$it" } ?: "请先启动 Ubuntu 本地引擎后检查更新",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -262,7 +262,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             when (val update = updateState) {
                 is OpenCodeUpdateState.Idle -> Text(
                     "通过 GitHub 正式 Release 检查官方 Linux ARM64 CLI。",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 is OpenCodeUpdateState.Checking -> Text("正在查询官方稳定版…")
                 is OpenCodeUpdateState.Available -> Text("发现新版本：v${update.latestVersion}（当前 v${update.currentVersion}）")
@@ -283,7 +283,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             }
             Text(
                 "更新前会保留旧 CLI；只有新版本通过服务健康检查后才提交替换。更新失败会尝试回滚并重启旧版本。",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
 
@@ -295,7 +295,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             ModeRow("None 远程(用户配置的 opencode 服务)", mode == AppController.MODE_NONE) {
                 app.setEngineMode(AppController.MODE_NONE)
             }
-            Text(engineStateText(engineState), style = MaterialTheme.typography.labelMedium)
+            Text(engineStateText(engineState), style = MaterialTheme.typography.bodyMedium)
             if (engineState is EngineState.Failed) {
                 val d = (engineState as EngineState.Failed).diagnostics
                 TextButton(onClick = { probeResult = d }) { Text("查看诊断报告") }
@@ -318,14 +318,14 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             if (url.trim().startsWith("http://", ignoreCase = true)) {
                 // P1 §3.4: 明文 http 地址需 UI 警示
                 Text("⚠ 明文 http 将以未加密传输暴露密码与会话内容, 仅限可信内网, 建议 https",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            OutlinedTextField(value = "opencode", onValueChange = {}, modifier = Modifier.fillMaxWidth(), label = { Text("用户名（OpenCode V2 固定为 opencode）") }, readOnly = true, singleLine = true)
+            OutlinedTextField(value = "opencode", onValueChange = {}, modifier = Modifier.fillMaxWidth(), label = { Text("用户名（OpenCode V2 固定为 opencode）") }, readOnly = true, singleLine = true, shape = RoundedCornerShape(14.dp))
             OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(),
                 label = { Text(if (KeyVault.get(context, KeyVault.REMOTE_ID) != null) "密码(已加密存储, 留空=保留)" else "密码") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
             Text("密码经 AndroidKeyStore AES-256-GCM 加密存储, 文件系统与 dumpsys 无明文(M2-5)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // 连通测试: GET /api/info + V2 Basic Auth(M2-3 验收点)
                 Button(onClick = {
@@ -350,7 +350,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 }, enabled = !testing) { Text(if (testing) "测试中…" else "连通测试") }
                 Button(onClick = { app.saveRemote(url, "opencode", pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
             }
-            testResult?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+            testResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
 
         // ── 卡 3: Provider Key 管理(P1 §5.4 / M2-5) ──
@@ -358,10 +358,10 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             var providerId by remember { mutableStateOf("") }
             var apiKey by remember { mutableStateOf("") }
             OutlinedTextField(providerId, { providerId = it }, Modifier.fillMaxWidth(),
-                label = { Text("Provider ID(如 anthropic / openai)") }, singleLine = true)
+                label = { Text("Provider ID(如 anthropic / openai)") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(),
                 label = { Text("API Key(仅 Keystore 密文落盘)") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (providerId.isNotBlank() && apiKey.isNotBlank()) {
@@ -377,15 +377,15 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 }) { Text("查看已存") }
             }
             Text("注入时序: 引擎 startEngine 前 Settings.authJsonProvider 被回调, 解密文本仅经内存写入 oc-auth/auth.json(600), UI 不持久化明文(P3 §7.1)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
         }
 
         // ── 卡 4: 引擎运行参数(P3 §7.1 键名契约: proxy / wake_lock_hours) ──
         SectionCard("引擎运行参数") {
             OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(),
-                label = { Text("HTTP(S) 代理(空=直连; 写入 engine_settings/proxy)") }, singleLine = true)
+                label = { Text("HTTP(S) 代理(空=直连; 写入 engine_settings/proxy)") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             Text("WakeLock 保活时长: ${wakeHours.toInt()} 小时(1..24, 写入 engine_settings/wake_lock_hours)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Slider(value = wakeHours, onValueChange = { wakeHours = it }, valueRange = 1f..24f, steps = 22)
             Button(onClick = {
                 // P3 §7.1: 引擎层从同名键读取(P3 L203 代理 / L208 WakeLock)
@@ -397,7 +397,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
 
         // ── 卡 5: ExecCompat 重新探测(P1 §3.2 / P3 §7.1) ──
         SectionCard("执行模式探测") {
-            Text("L1 探测决定 DIRECT/QEMU; ROM 升级后可清缓存重探测(P1 §3.2)", style = MaterialTheme.typography.labelSmall)
+            Text("L1 探测决定 DIRECT/QEMU; ROM 升级后可清缓存重探测(P1 §3.2)", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = {
                 // P3 §7.1: ExecCompat.reprobe(P3 L105-108); 路径契约 P1 §3.5
                 val m = ExecCompat.reprobe(
@@ -413,9 +413,9 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
         SectionCard("关于 / 排障") {
             Text("若引擎启动失败且诊断含 exec/加载类错误, 请核对 APK 已配置 useLegacyPackaging=true" +
                     "(=extractNativeLibs=true, 库解压进 nativeLibraryDir 才可被 ProcessBuilder 执行; P2b §4)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
             Text("None 远程模式是本地引擎不可用时的完整替代路径(P1 §3.2 FAILED 引导文案同源)",
-                style = MaterialTheme.typography.labelSmall)
+                style = MaterialTheme.typography.bodySmall)
         }
 
         if (probeResult != null) {
