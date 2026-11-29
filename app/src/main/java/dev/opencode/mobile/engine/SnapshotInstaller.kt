@@ -296,7 +296,7 @@ class SnapshotInstaller(
             "\"state\":\"ready\"",
         )
         manifest?.sha256?.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }?.let {
-            fields += "\"sha256\":\" ${it.lowercase()}\"".replace("\\":\\\" \"", "\\":\\\"")
+            fields += "\"sha256\":\"${it.lowercase()}\""
         }
         manifest?.engineSha256?.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }?.let {
             fields += "\"engineSha256\":\"${it.lowercase()}\""
