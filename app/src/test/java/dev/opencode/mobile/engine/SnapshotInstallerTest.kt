@@ -79,6 +79,20 @@ class SnapshotInstallerTest {
             installer.install(openStream = openStream, totalBytes = -1, manifest = manifest)
         }
 
+    private fun makeTarGzWithHardlink(linkName: String, target: String): ByteArray {
+        val bos = ByteArrayOutputStream()
+        TarArchiveOutputStream(GZIPOutputStream(bos).buffered()).use { tar ->
+            val entry = TarArchiveEntry(
+                linkName,
+                org.apache.commons.compress.archivers.tar.TarConstants.LF_LINK,
+            )
+            entry.linkName = target
+            tar.putArchiveEntry(entry)
+            tar.closeArchiveEntry()
+        }
+        return bos.toByteArray()
+    }
+
     private fun makeTarGzWithSymlink(linkName: String, target: String): ByteArray {
         val bos = ByteArrayOutputStream()
         org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(
@@ -172,6 +186,26 @@ class SnapshotInstallerTest {
         assertEquals("v-abs", installer.installedVersion())
         // 落点必须在 rootfs 内(前导 / 被剥离), 绝不能逃到宿主 /etc
         assertTrue(File(installer.rootfsDir, "etc/evil").exists(), "绝对路径应被剥离并落在 rootfs 内")
+    }
+
+    @Test
+    fun `hardlink target cannot escape the staging rootfs`() = runTest {
+        val outside = File(base.parentFile, "${base.name}-outside-secret").apply {
+            writeText("host-side-secret")
+        }
+        try {
+            val stagingPath = File(base, "rootfs.tmp").toPath()
+            val relativeOutside = stagingPath.relativize(outside.toPath()).toString()
+            val tar = makeTarGzWithHardlink("guest-secret", relativeOutside)
+
+            assertFailsWith<SecurityException> {
+                install({ ByteArrayInputStream(tar) }, manifestOf(tar, "v-hardlink-traversal"))
+            }
+            assertEquals("host-side-secret", outside.readText())
+            assertTrue(!File(base, "rootfs.tmp/guest-secret").exists())
+        } finally {
+            outside.delete()
+        }
     }
 
     // ── 4. 幂等: 脏 meta 触发重装 ──
