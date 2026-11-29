@@ -13,10 +13,15 @@ import android.os.Bundle
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -120,13 +125,16 @@ fun AppRoot(app: AppController) {
 
     BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
 
-    when (nav) {
-        Nav.Web -> OfficialWebScreen(
-            client = client,
-            engineState = engineState,
-            onOpenSettings = { nav = Nav.Settings },
-        )
-        Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
+    // Hide only the top status-bar inset; keep the bottom system navigation/gesture area clear.
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
+        when (nav) {
+            Nav.Web -> OfficialWebScreen(
+                client = client,
+                engineState = engineState,
+                onOpenSettings = { nav = Nav.Settings },
+            )
+            Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
+        }
     }
 }
 
@@ -176,6 +184,9 @@ internal fun OpenCodeTheme(content: @Composable () -> Unit) {
 
 /** Hide the status bar for an edge-to-edge official Web UI; keep navigation bar available. */
 internal fun configureImmersiveStatusBar(window: Window) {
+    // Do not let the decor view reserve a blank status-bar strip when the bar is hidden.
+    // Compose adds back only navigation-bar insets at the AppRoot boundary.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
     if (android.os.Build.VERSION.SDK_INT >= 30) {
         window.insetsController?.let { controller ->
             controller.hide(WindowInsets.Type.statusBars())
@@ -184,7 +195,9 @@ internal fun configureImmersiveStatusBar(window: Window) {
     } else {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
-            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
                 android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         )
     }
