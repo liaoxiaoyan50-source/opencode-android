@@ -249,6 +249,8 @@ jobs:
           cache-disabled: true
       - uses: android-actions/setup-android@v4
         with:
+          # Pin cmdline-tools 22.0 (build 15859902), which supplies the Android CLI launcher.
+          cmdline-tools-version: 15859902
           accept-android-sdk-licenses: false
           packages: ''
       - name: Install compile SDK with Android CLI
@@ -314,6 +316,8 @@ jobs:
         with:
           # Let Google's Android CLI manage SDK packages and licenses; the action
           # only bootstraps command-line tools and exports ANDROID_HOME/PATH.
+          # Pin cmdline-tools 22.0 (build 15859902), which supplies the Android CLI launcher.
+          cmdline-tools-version: 15859902
           accept-android-sdk-licenses: false
           packages: ''
 
