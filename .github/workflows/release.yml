@@ -403,9 +403,9 @@ jobs:
           fi
           test -f gradle/wrapper/gradle-wrapper.jar \
             || { echo "::error::gradle/wrapper/gradle-wrapper.jar 缺失"; exit 1; }
-          grep -q 'gradle-8\.7-bin' gradle/wrapper/gradle-wrapper.properties \
-            || { echo "::error::gradle-wrapper.properties 未锁定 8.7 (版本漂移防护), 中止"; exit 1; }
-          echo "gradle wrapper 已入仓并锁定 8.7, 原样使用"
+          grep -q 'gradle-8\.14\.8-bin' gradle/wrapper/gradle-wrapper.properties \
+            || { echo "::error::gradle-wrapper.properties 未锁定 8.14.8 (版本漂移防护), 中止"; exit 1; }
+          echo "gradle wrapper 已入仓并锁定 8.14.8, 原样使用"
 
       - name: "Compile assertion: both variants must compile"
         run: |
