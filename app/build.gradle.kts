@@ -22,7 +22,7 @@
 //     repositories { google(); mavenCentral(); gradlePluginPortal() }
 // }
 // plugins {
-//     id("com.android.application") version "8.5.2"
+//     id("com.android.application") version "8.6.1"
 //     id("org.jetbrains.kotlin.android") version "2.0.20"
 //     id("org.jetbrains.kotlin.plugin.compose") version "2.0.20"   // Kotlin 2.0 Compose 编译器
 // }
