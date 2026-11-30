@@ -285,6 +285,11 @@ if [[ -n "$PROOT_COMMIT" ]]; then
   fi
 fi
 
+# Patch the pinned Termux fork's pointer-size bugs and unsafe mktemp() use.
+# The patcher checks exact upstream anchors and fails closed on source drift.
+python3 "$SCRIPT_DIR/patch-proot-sources.py" "$PROOT_DIR" \
+  || die "PRoot warning/security source patches failed (upstream source drift?)"
+
 # ── CI run#10 根因修复：隐式声明防御补丁（NDK r29 / clang 19 硬错误）─────────
 # 实锤（CI run#10）：src/extension/ashmem_memfd/ashmem_memfd.c 调用 strcmp/
 #   memset 但未 #include <string.h>（其 include 表仅 stdlib/signal/unistd/
@@ -506,7 +511,39 @@ fi
 #   断言方向随之反转：从「NEEDED 必须为空」改为「NEEDED 每项必须命中白名单」——
 #   这才是安全核心：libtalloc.so 等自建库一旦出现在 NEEDED 即被拒绝
 #   （它们不在白名单，且运行期会真实加载失败）。
-ALLOWED_RE='^(liblog\.so|libandroid\.so|libc\.so|libdl\.so|libm\.so|libstdc\+\+\.so|libc\+\+_shared\.so)$'
+ALLOWED_RE='^(liblog[.]so|libandroid[.]so|libc[.]so|libdl[.]so|libm[.]so|libstdc[+][+][.]so|libc[+][+]_shared[.]so)
+NEEDED_LIST="$("$READELF" -d "$PROOT_BIN" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF);print $NF}' || true)"
+BAD=""
+while IFS= read -r _n; do
+  [[ -z "$_n" ]] && continue
+  printf '%s' "$_n" \
+    | awk -v re="$ALLOWED_RE" '{if ($0 !~ re) exit 1}' || BAD="$BAD $_n"
+done <<< "$NEEDED_LIST"
+if [[ -n "$BAD" ]]; then
+  die "半静态断言失败：出现非系统库动态依赖（违反 C3-N）：$BAD"
+fi
+log "半静态断言通过：NEEDED 全为系统库：$(printf '%s' "$NEEDED_LIST" | tr '\n' ' ')"
+
+# (c) D7 对齐断言：复用 check-page-align.sh 精确解析 LOAD 段 Align 字段
+if [[ -x "$SCRIPT_DIR/check-page-align.sh" ]]; then
+  READELF="$READELF" bash "$SCRIPT_DIR/check-page-align.sh" "$PROOT_BIN" "$LOADER_BIN"
+else
+  log "警告: check-page-align.sh 不在同级目录，跳过对齐自检（CI 侧必须补跑）"
+fi
+
+# (d) 落位：jniLibs 只认 lib*.so 命名（targetSdk>=29 唯一可执行区）
+install -m 755 "$PROOT_BIN" "$JNILIBS_DIR/libproot.so"
+install -m 755 "$LOADER_BIN" "$JNILIBS_DIR/libproot-loader.so"
+[[ -x "$JNILIBS_DIR/libproot-loader.so" ]] \
+  || die "外置 loader 落位失败/不可执行: $JNILIBS_DIR/libproot-loader.so"
+
+KEEP_BUILD="${KEEP_BUILD:-0}"
+[[ "$KEEP_BUILD" == "1" ]] || rm -rf "$BUILD_DIR"
+
+log "完成 → $JNILIBS_DIR/libproot.so + $JNILIBS_DIR/libproot-loader.so"
+log "  架构: AArch64 / PRoot 外置 loader / 半静态 / LOAD 段 Align >= 0x4000"
+log "  版本: $PROOT_REF ($PROOT_COMMIT) · talloc $TALLOC_VERSION · libandroid-shmem $SHMEM_VERSION"
+
 NEEDED_LIST="$("$READELF" -d "$PROOT_BIN" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF);print $NF}' || true)"
 BAD=""
 while IFS= read -r _n; do
