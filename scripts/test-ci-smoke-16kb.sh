@@ -47,7 +47,13 @@ case "$*" in
   *"getprop ro.product.cpu.abilist"*) printf '%s\r\n' "${MOCK_DEVICE_ABIS:-x86_64,x86}" ;;
   *"getprop ro.dalvik.vm.native.bridge"*) printf '%s\r\n' "${MOCK_NATIVE_BRIDGE:-0}" ;;
   *"getprop ro.dalvik.vm.isa.arm64"*) printf '%s\r\n' "${MOCK_ARM64_ISA:-}" ;;
+  *"logcat -c"*) exit 0 ;;
+  *"logcat -d"*) printf 'MOCK_LOGCAT_CRASH: translated app process aborted before test completed\n'; exit 0 ;;
   *"am instrument"*)
+    if [[ "${MOCK_INSTRUMENT_CRASH:-0}" == "1" ]]; then
+      printf 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\n'
+      exit 0
+    fi
     printf 'INSTRUMENTATION_STATUS: stream=ProotRuntimeSmokeTest\n'
     if [[ "$*" == *"disable_proot_seccomp 1"* ]]; then
       printf 'PROOT_NO_SECCOMP=1\n'
@@ -135,6 +141,21 @@ if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
   exit 1
 fi
 grep -q 'instrumentation failed' "${TMP}/instrumentation-failure.log"
+
+# A native crash may make am instrument return zero without printing test output.
+# The smoke wrapper must classify it as a process crash and preserve logcat evidence.
+if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \\
+  MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 MOCK_INSTRUMENT_CRASH=1 \\
+  MOCK_ADB_CALLS="${TMP}/instrumentation-crash.calls" \\
+  bash "${SMOKE}" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \\
+  > "${TMP}/instrumentation-crash.log" 2>&1; then
+  echo 'FAIL: crashed PRoot instrumentation unexpectedly passed' >&2
+  exit 1
+fi
+grep -q 'Instrumentation process crashed' "${TMP}/instrumentation-crash.log"
+grep -q 'MOCK_LOGCAT_CRASH' "${TMP}/instrumentation-crash.log"
+grep -q 'logcat -c' "${TMP}/instrumentation-crash.calls"
+grep -q 'logcat -d' "${TMP}/instrumentation-crash.calls"
 
 if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=4096 MOCK_ADB_CALLS="${TMP}/wrong-page.calls" \
   bash "$SMOKE" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
