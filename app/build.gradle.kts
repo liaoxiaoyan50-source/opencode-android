@@ -83,6 +83,8 @@ android {
         targetSdk = 35                               // P4 §6-1
         versionCode = appVersionCode
         versionName = appVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testApplicationId = "dev.opencode.mobile.test"
 
         ndk {
             abiFilters += "arm64-v8a"                // C3: 唯一 ABI
@@ -198,6 +200,10 @@ dependencies {
     // [G-3] parseEvent/DynamicBody/ApiDoc 等依赖 org.json。Android 单测的 android.jar
     // 里 org.json 是 throw-Stub, 必须引入真实实现, 否则 JSONObject 一调用即抛。
     testImplementation("org.json:json:20231013")
+
+    // App-process smoke: verify PackageManager paths and execute the real ARM64 PRoot loader.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
     // [G-3/G-4] Robolectric 测试基建: 在 JVM 上驱动 Android 组件(EngineService)与 Compose。
     // sdk 固定 34(见各测试 @Config)——避开对 SDK 35 android-all 的版本依赖, 稳。
