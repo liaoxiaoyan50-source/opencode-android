@@ -40,6 +40,8 @@ class ProotRuntimeSmokeTest {
         output.delete()
 
         val marker = "PROOT_EXTERNAL_LOADER_SMOKE_OK"
+        val disableProotSeccompForTranslation =
+            InstrumentationRegistry.getArguments().getString("disable_proot_seccomp") == "1"
         val command = listOf(
             proot.absolutePath,
             "--kill-on-exit",
@@ -55,11 +57,20 @@ class ProotRuntimeSmokeTest {
         )
 
         val process = ProcessBuilder(command).apply {
-            environment()["PROOT_LOADER"] = loader.absolutePath
-            environment()["PROOT_TMP_DIR"] = tempDir.absolutePath
+            val processEnvironment = environment()
+            processEnvironment["PROOT_LOADER"] = loader.absolutePath
+            processEnvironment["PROOT_TMP_DIR"] = tempDir.absolutePath
+            processEnvironment.remove("PROOT_NO_SECCOMP")
+            if (disableProotSeccompForTranslation) {
+                // libndk_translation does not currently implement PR_SET_SECCOMP.
+                // This disables PRoot's optional seccomp acceleration only for this
+                // translated test process; ptrace syscall tracing remains enabled.
+                processEnvironment["PROOT_NO_SECCOMP"] = "1"
+            }
             redirectErrorStream(true)
             redirectOutput(output)
         }.start()
+        println("PROOT_NO_SECCOMP=${if (disableProotSeccompForTranslation) "1" else "unset"}")
 
         val completed = process.waitFor(20, TimeUnit.SECONDS)
         if (!completed) {
