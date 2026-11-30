@@ -88,7 +88,7 @@ def patch_sysvipc_shm(path: Path) -> bool:
         "mkdtemp declaration include",
     )
     declaration_pattern = re.compile(
-        r"(?m)^([ \\t]*)char \\*path;\\n\\1int socket_server_fd = socket"
+        r"(?m)^([ \t]*)char \*path;\n\1int socket_server_fd = socket"
     )
     updated, declaration_count = declaration_pattern.subn(
         lambda m: (
@@ -178,7 +178,7 @@ def patch_sysvipc_shm(path: Path) -> bool:
     )
     updated = replace_exact(updated, old_retry, new_retry, 1, "shared-memory bind retry cleanup")
 
-    cleanup_pattern = re.compile(r"(?m)^([ \\t]*)unlink\\(path\\);\\n\\1_exit\\(0\\);")
+    cleanup_pattern = re.compile(r"(?m)^([ \t]*)unlink\(path\);\n\1_exit\(0\);")
     updated, cleanup_count = cleanup_pattern.subn(
         lambda m: (
             f"{m.group(1)}unlink(path);\n"
