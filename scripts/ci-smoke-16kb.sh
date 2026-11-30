@@ -26,8 +26,8 @@ echo "APK_PATH=$APK_PATH"
 echo "APK_SIZE_BYTES=$(stat -c '%s' "$APK_PATH")"
 echo "APK_SHA256=$(sha256sum "$APK_PATH" | cut -d' ' -f1)"
 echo "APK_NATIVE_ENTRIES:"
-printf '%s\\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\\.so$/ {print "  " $0}'
-APK_ABIS="$(printf '%s\\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\\.so$/ {print $2}' | sort -u)"
+printf '%s\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\.so$/ {print "  " $0}'
+APK_ABIS="$(printf '%s\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\.so$/ {print $2}' | sort -u)"
 [[ -n "$APK_ABIS" ]] || fail "APK 内未找到 lib/<abi>/*.so 原生库"
 
 VERIFY_TMP="$(mktemp -d)"
@@ -35,6 +35,9 @@ trap 'rm -rf "$VERIFY_TMP"' EXIT
 for required in libproot.so libproot-loader.so libqemu_aarch64.so; do
   entry="lib/arm64-v8a/${required}"
   extracted="${VERIFY_TMP}/${required}"
+  if ! grep -Fxq "$entry" <<< "$APK_ENTRIES"; then
+    fail "APK 原生库条目为空或不存在: $entry"
+  fi
   if ! unzip -p "$APK_PATH" "$entry" > "$extracted"; then
     fail "APK 无法提取原生库条目: $entry"
   fi
