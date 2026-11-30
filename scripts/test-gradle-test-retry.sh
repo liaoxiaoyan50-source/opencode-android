@@ -14,8 +14,8 @@ count=0
 count=$((count + 1))
 printf '%s\n' "$count" > "$ATTEMPT_FILE"
 if [[ "$count" -eq 1 ]]; then
-  echo "Failed to fetch maven artifact"
-  echo "HTTP response code: 429"
+  echo "Could not GET \"https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar\"."
+  echo "Received status code 429 from server: Too Many Requests"
   exit 1
 fi
 echo "mock command succeeded"
@@ -38,10 +38,16 @@ count=0
 [[ -f "$ATTEMPT_FILE" ]] && count="$(cat "$ATTEMPT_FILE")"
 count=$((count + 1))
 printf '%s\n' "$count" > "$ATTEMPT_FILE"
-echo "HTTP response code: 429"
+echo "Received status code 429 from server: Too Many Requests"
 exit 1
 MOCK
 chmod +x "${TMP}"/*.sh
+WORKFLOW="${ROOT}/.github/workflows/release.yml"
+grep -Fq "bash scripts/gradle-test-retry.sh ./gradlew :app:assembleFullRelease :app:assembleLiteRelease" "$WORKFLOW" || {
+  echo "FAIL: Full/Lite Release APK build must use the Maven 429 retry helper" >&2
+  exit 1
+}
+
 
 ATTEMPT_FILE="${TMP}/retry-count" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
   CI_ANNOTATIONS=false RETRY_SOURCE="mock dependency repository" \
