@@ -23,7 +23,6 @@ void fixture(long socketcall_arg2[], struct sockaddr_in *in, struct sockaddr_in6
     write_data(tracee, in6, sizeof(in6));
     write_data(tracee, in6, sizeof(in6));
     write_data(tracee, in6, sizeof(in6));
-    write_data(tracee, in6, sizeof(in6));
     if(is_socketcall && is_udp) { }
     else if(is_socketcall && is_udp)
         write_data(tracee, peek_reg(tracee, CURRENT, SYSARG_5), in6, sizeof(in6));
