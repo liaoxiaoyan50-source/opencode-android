@@ -264,7 +264,8 @@ assert "int status;" not in seccomp
 assert "if (uses_real) {\n\t\temulated_uid = config->ruid;\n\t\temulated_gid = config->rgid;\n\t} else {\n\t\temulated_uid = config->euid;\n\t\temulated_gid = config->egid;\n\t}" in helper
 assert "realpath(path, path_host_absolute) == NULL" in chroot
 assert "(void) data2;" in ashmem
-assert cli.index("#ifdef __GLIBC__") < cli.index("void *const pointers[]")
+assert cli.index("#ifndef __GLIBC__") < cli.index("(void) this_function;") < cli.index("#ifdef __GLIBC__") < cli.index("void *const pointers[]")
+assert "(void) call_site;" in cli
 assert "bool is_known = false;" not in ldso
 assert "#define PASSTHRU(name)" in ldso
 assert "PASSTHRU(is_known," not in ldso
