@@ -71,6 +71,18 @@ if [[ -n "$NATIVE_BRIDGE" && "$NATIVE_BRIDGE" != "0" && -n "$ARM64_ISA" ]] \
   echo "ARM64_TRANSLATION_ISA=${ARM64_ISA}"
 fi
 
+# libndk_translation currently cannot forward PR_SET_SECCOMP for translated ARM64
+# guests. PRoot's PROOT_NO_SECCOMP switch disables only its optional seccomp
+# acceleration; ptrace-based syscall tracing and the real guest execution remain
+# enabled. Apply this compatibility switch only to the instrumentation process.
+INSTRUMENTATION_ARGS=()
+if [[ "$ARM64_TRANSLATION" -eq 1 ]]; then
+  INSTRUMENTATION_ARGS=(-e disable_proot_seccomp 1)
+  echo "PROOT_TRANSLATION_COMPAT=PROOT_NO_SECCOMP"
+else
+  echo "PROOT_TRANSLATION_COMPAT=none"
+fi
+
 CAN_RUN_ARM64=0
 if [[ "$ABI_MATCH" -eq 1 || "$ARM64_TRANSLATION" -eq 1 ]]; then
   CAN_RUN_ARM64=1
@@ -86,7 +98,7 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
   adb install -r "$TEST_APP_APK" || fail "无法安装 app-process smoke 目标 APK"
   adb install -r -t "$TEST_APK" || fail "无法安装 Android instrumentation APK（包括 testOnly 测试包）"
 
-  if ! INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"; then
+  if ! INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${INSTRUMENTATION_ARGS[@]}" "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"; then
     printf '%s\n' "$INSTRUMENTATION_OUTPUT" >&2
     fail "PRoot app-process instrumentation failed"
   fi
