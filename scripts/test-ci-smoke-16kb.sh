@@ -18,6 +18,9 @@ with zipfile.ZipFile(apk, "w") as archive:
     for path in sorted(root.rglob("*")):
         if path.is_file():
             archive.write(path, path.relative_to(root).as_posix())
+    # Keep the fixture large enough to catch ZIP-listing pipelines that SIGPIPE under pipefail.
+    for index in range(2048):
+        archive.writestr("zz-fixture/" + f"{index:04d}-" + "x" * 160 + ".txt", b"x")
 PY
 printf 'test target apk\n' > "${TMP}/target.apk"
 printf 'instrumentation apk\n' > "${TMP}/instrumentation.apk"
@@ -96,6 +99,7 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
   bash "$SMOKE" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
   > "${TMP}/translated.log" 2>&1
 grep -q 'ARM64_TRANSLATION=libndk_translation.so' "${TMP}/translated.log"
+grep -q 'APK_ABIS=arm64-v8a' "${TMP}/translated.log"
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/translated.log"
 grep -q 'OK (1 test)' "${TMP}/translated.log"
 grep -q 'am instrument' "${TMP}/translated.calls"
@@ -106,6 +110,7 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
   bash "$SMOKE" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
   > "${TMP}/arm64.log" 2>&1
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/arm64.log"
+grep -q 'APK_ABIS=arm64-v8a' "${TMP}/arm64.log"
 grep -q 'am instrument' "${TMP}/arm64.calls"
 
 # Instrumentation failure must fail the smoke job rather than being treated as a warning.
