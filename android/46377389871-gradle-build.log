@@ -1,0 +1,46 @@
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:checkFullReleaseAarMetadata
+> Task :app:generateFullReleaseResValues
+> Task :app:mapFullReleaseSourceSetPaths
+> Task :app:generateFullReleaseResources
+> Task :app:packageFullReleaseResources
+> Task :app:createFullReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksFullRelease
+> Task :app:parseFullReleaseLocalResources
+
+> Task :app:processFullReleaseMainManifest
+/home/runner/work/opencode-android/opencode-android/app/src/main/AndroidManifest.xml:38:9-41 Warning:
+	android:extractNativeLibs should not be specified in this source AndroidManifest.xml file. See https://d.android.com/guide/topics/manifest/application-element#extractNativeLibs for more information.
+The AGP Upgrade Assistant can remove the attribute from the AndroidManifest.xml file and update the build file accordingly. See https://d.android.com/studio/build/agp-upgrade-assistant for more information.
+
+> Task :app:processFullReleaseManifest
+> Task :app:buildKotlinToolingMetadata
+> Task :app:processFullReleaseManifestForPackage
+> Task :app:javaPreCompileFullRelease
+> Task :app:extractProguardFiles
+> Task :app:mergeFullReleaseResources
+> Task :app:mergeFullReleaseJniLibFolders
+> Task :app:processFullReleaseResources
+> Task :app:mergeFullReleaseNativeLibs FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_15-1796025615530.json
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:mergeFullReleaseNativeLibs'.
+> Could not resolve all files for configuration ':app:fullReleaseRuntimeClasspath'.
+   > Failed to transform listenablefuture-1.0.jar (com.google.guava:listenablefuture:1.0) to match attributes {artifactType=android-jni, org.gradle.category=library, org.gradle.libraryelements=jar, org.gradle.status=release, org.gradle.usage=java-runtime}.
+      > Could not download listenablefuture-1.0.jar (com.google.guava:listenablefuture:1.0)
+         > Could not get resource 'https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar'.
+            > Could not GET 'https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar'. Received status code 429 from server: Too Many Requests
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 5s
+18 actionable tasks: 18 executed
