@@ -370,6 +370,11 @@ def patch_cli_instrumentation(path: Path) -> bool:
     new = (
         "\tchar **symbols = NULL;\n"
         "\n"
+        "#ifndef __GLIBC__\n"
+        "\t(void) this_function;\n"
+        "\t(void) call_site;\n"
+        "#endif\n"
+        "\n"
         "#ifdef __GLIBC__\n"
         "\tvoid *const pointers[] = { this_function, call_site };\n"
         "\tsymbols = backtrace_symbols(pointers, 2);\n"
