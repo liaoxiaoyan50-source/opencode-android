@@ -7,7 +7,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 PROOT="${TMP}/proot"
-mkdir -p "${PROOT}/src/extension/port_switch" "${PROOT}/src/extension/sysvipc"
+mkdir -p "${PROOT}/src/extension/port_switch" "${PROOT}/src/extension/sysvipc" "${PROOT}/src/syscall" "${PROOT}/src/tracee"
 
 cat > "${PROOT}/src/extension/port_switch/port_switch.c" <<'FIXTURE'
 #define PORT_THRESHOLD  1024
@@ -77,17 +77,64 @@ void sysvipc_shm_helper_main() {
 }
 FIXTURE
 
+cat > "${PROOT}/src/syscall/socket.c" <<'FIXTURE'
+int translate_socketcall_enter(Tracee *tracee, word_t *address, int size)
+{
+    if (strlen(host_path) > sizeof_path) {
+        char *shorter_host_path;
+        Binding *binding;
+
+        /* The translated path is too long to fit the sun_path
+         * array, so let's bind it to a shorter path.  */
+        shorter_host_path = create_temp_name(tracee->ctx, "proot");
+        if (shorter_host_path == NULL || strlen(shorter_host_path) > sizeof_path)
+            return -EINVAL;
+
+        (void) mktemp(shorter_host_path);
+
+        if (strlen(shorter_host_path) > sizeof_path)
+            return -EINVAL;
+
+        strcpy(user_path, host_path);
+        status = detranslate_path(tracee, user_path, NULL);
+        if (status < 0)
+            return -EINVAL;
+
+        binding = insort_binding3(tracee, tracee->ctx, shorter_host_path, user_path);
+        if (binding == NULL)
+            return -EINVAL;
+
+        talloc_reparent(tracee->ctx, binding, shorter_host_path);
+        strcpy(host_path, shorter_host_path);
+    }
+}
+FIXTURE
+
+cat > "${PROOT}/src/tracee/seccomp.c" <<'FIXTURE'
+        if (sysnum == PR_setresuid)
+            ret = getresuid(&rxid_, &exid_, &sxid_);
+        else if (sysnum == PR_setresgid)
+            ret = getresgid(&rxid_, &exid_, &sxid_);
+        if (ret) {
+            return -EPERM;
+        }
+FIXTURE
+
 python3 "${PATCHER}" "${PROOT}"
 
 PORT_FILE="${PROOT}/src/extension/port_switch/port_switch.c"
 SHM_FILE="${PROOT}/src/extension/sysvipc/sysvipc_shm.c"
+SOCKET_FILE="${PROOT}/src/syscall/socket.c"
+SECCOMP_FILE="${PROOT}/src/tracee/seccomp.c"
 
-python3 - "$PORT_FILE" "$SHM_FILE" <<'PY'
+python3 - "$PORT_FILE" "$SHM_FILE" "$SOCKET_FILE" "$SECCOMP_FILE" <<'PY'
 from pathlib import Path
 import sys
 
 port = Path(sys.argv[1]).read_text()
 shm = Path(sys.argv[2]).read_text()
+socket = Path(sys.argv[3]).read_text()
+seccomp = Path(sys.argv[4]).read_text()
 
 assert "#define SOCKETCALL_ARG_COUNT 6" in port
 assert port.count("SOCKETCALL_ARG_COUNT * sizeof(*socketcall_arg2)") == 4
@@ -105,6 +152,14 @@ assert "mktemp(path)" not in shm
 assert shm.count("rmdir(socket_dir)") >= 4
 assert shm.count("unlink(path)") == 2
 assert shm.count("TALLOC_FREE(socket_dir)") >= 4
+
+assert 'create_temp_directory(tracee->ctx, "proot")' in socket
+assert "mktemp(shorter_host_path)" not in socket
+assert 'talloc_asprintf(tracee->ctx, "%s/s", shorter_host_dir)' in socket
+assert "talloc_reparent(tracee->ctx, binding, (char *) shorter_host_dir);" in socket
+
+assert "else if (sysnum == PR_setresgid)" not in seccomp
+assert "else\\n            ret = getresgid" in seccomp
 print("PASS: pinned PRoot warning/security patches")
 PY
 
