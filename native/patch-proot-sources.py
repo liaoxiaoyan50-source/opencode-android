@@ -87,13 +87,19 @@ def patch_sysvipc_shm(path: Path) -> bool:
         1,
         "mkdtemp declaration include",
     )
-    updated = replace_exact(
-        updated,
-        "void sysvipc_shm_helper_main() {\n\tchar *path;\n",
-        "void sysvipc_shm_helper_main() {\n\tchar *path;\n\tchar *socket_dir;\n",
-        1,
-        "shared-memory helper declaration",
+    declaration_pattern = re.compile(
+        r"(?m)^([ \\t]*)char \\*path;\\n\\1int socket_server_fd = socket"
     )
+    updated, declaration_count = declaration_pattern.subn(
+        lambda m: (
+            f"{m.group(1)}char *path;\\n"
+            f"{m.group(1)}char *socket_dir;\\n"
+            f"{m.group(1)}int socket_server_fd = socket"
+        ),
+        updated,
+    )
+    if declaration_count != 1:
+        raise PatchError(f"{path}: expected one shared-memory helper declaration, found {declaration_count}")
 
     old_start = 'path = create_temp_name(NULL, "prootshm");'
     new_start = 'socket_dir = create_temp_name(NULL, "prootshm");'
