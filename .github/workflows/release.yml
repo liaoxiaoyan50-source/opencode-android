@@ -496,6 +496,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS:         ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD:      ${{ secrets.KEY_PASSWORD }}
+          TEST_LOG_FILE: gradle-build.log
+          RETRY_SOURCE: "Maven Central"
         run: |
           if [ -n "${KEYSTORE_BASE64}" ]; then
             KS="${RUNNER_TEMP}/release.keystore"
@@ -511,7 +513,7 @@ jobs:
             echo "debug-signed" > "${RUNNER_TEMP}/.debug-signed"
           fi
           set -o pipefail
-          ./gradlew :app:assembleFullRelease :app:assembleLiteRelease 2>&1 | tee gradle-build.log
+          bash scripts/gradle-test-retry.sh ./gradlew :app:assembleFullRelease :app:assembleLiteRelease
 
       - name: "Gate 4: extractNativeLibs=true in APK manifest"
         run: |
