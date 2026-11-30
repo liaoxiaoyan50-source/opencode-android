@@ -115,8 +115,8 @@ def patch_sysvipc_shm(path: Path) -> bool:
     inner2 = inner + "\t"
     end_marker = (
         'if (bind(socket_server_fd, (struct sockaddr *) &addr, sizeof(addr)) == 0) {\n'
-        + inner2 + "break;\n"
-        + inner + "}"
+        + inner + "break;\n"
+        + indent + "}"
     )
     end = updated.find(end_marker, start)
     if end < 0 or updated.find(end_marker, end + 1) >= 0:
