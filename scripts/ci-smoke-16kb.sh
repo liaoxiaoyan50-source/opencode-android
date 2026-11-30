@@ -21,13 +21,26 @@ PAGE_SIZE="$(adb shell getconf PAGESIZE | tr -d '\r\n')"
 echo "PAGESIZE=${PAGE_SIZE}"
 [[ "$PAGE_SIZE" == "16384" ]] || fail "PAGESIZE=${PAGE_SIZE} != 16384，当前不是 16 KB page 镜像"
 
-APK_ABIS="$(unzip -Z1 "$APK_PATH" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\.so$/ {print $2}' | sort -u)"
+APK_ENTRIES="$(unzip -Z1 "$APK_PATH")" || fail "无法读取 APK ZIP 目录: $APK_PATH"
+echo "APK_PATH=$APK_PATH"
+echo "APK_SIZE_BYTES=$(stat -c '%s' "$APK_PATH")"
+echo "APK_SHA256=$(sha256sum "$APK_PATH" | cut -d' ' -f1)"
+echo "APK_NATIVE_ENTRIES:"
+printf '%s\\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\\.so$/ {print "  " $0}'
+APK_ABIS="$(printf '%s\\n' "$APK_ENTRIES" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\\.so$/ {print $2}' | sort -u)"
 [[ -n "$APK_ABIS" ]] || fail "APK 内未找到 lib/<abi>/*.so 原生库"
-for required in libproot.so libproot-loader.so libqemu_aarch64.so; do
-  unzip -Z1 "$APK_PATH" | grep -qx "lib/arm64-v8a/${required}" \
-    || fail "APK 内缺少 lib/arm64-v8a/${required}"
-done
 
+VERIFY_TMP="$(mktemp -d)"
+trap 'rm -rf "$VERIFY_TMP"' EXIT
+for required in libproot.so libproot-loader.so libqemu_aarch64.so; do
+  entry="lib/arm64-v8a/${required}"
+  extracted="${VERIFY_TMP}/${required}"
+  if ! unzip -p "$APK_PATH" "$entry" > "$extracted"; then
+    fail "APK 无法提取原生库条目: $entry"
+  fi
+  [[ -s "$extracted" ]] || fail "APK 原生库条目为空或不存在: $entry"
+  echo "APK_ENTRY_OK=$entry ($(stat -c '%s' "$extracted") bytes)"
+done
 DEVICE_ABIS="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r' | tr ',' '\n' | sed '/^[[:space:]]*$/d')"
 [[ -n "$DEVICE_ABIS" ]] || fail "无法读取模拟器支持的 ABI 列表"
 echo "APK_ABIS=$(printf '%s' "$APK_ABIS" | paste -sd, -)"
