@@ -100,9 +100,10 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
   > "${TMP}/translated.log" 2>&1
 grep -q 'ARM64_TRANSLATION=libndk_translation.so' "${TMP}/translated.log"
 grep -q 'APK_ABIS=arm64-v8a' "${TMP}/translated.log"
+grep -q 'PROOT_TRANSLATION_COMPAT=PROOT_NO_SECCOMP' "${TMP}/translated.log"
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/translated.log"
 grep -q 'OK (1 test)' "${TMP}/translated.log"
-grep -q 'am instrument' "${TMP}/translated.calls"
+grep -q 'am instrument -w -r -e disable_proot_seccomp 1' "${TMP}/translated.calls"
 
 # A direct ARM64 device uses the same target-process verification.
 PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
@@ -111,6 +112,10 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
   > "${TMP}/arm64.log" 2>&1
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/arm64.log"
 grep -q 'APK_ABIS=arm64-v8a' "${TMP}/arm64.log"
+if grep -q 'disable_proot_seccomp' "${TMP}/arm64.calls"; then
+  echo 'FAIL: native ARM64 smoke must retain the default PRoot seccomp acceleration' >&2
+  exit 1
+fi
 grep -q 'am instrument' "${TMP}/arm64.calls"
 
 # Instrumentation failure must fail the smoke job rather than being treated as a warning.
