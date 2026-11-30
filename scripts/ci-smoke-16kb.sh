@@ -102,13 +102,15 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
     printf '%s\n' "$INSTRUMENTATION_OUTPUT" >&2
     fail "PRoot app-process instrumentation failed"
   fi
-  printf '%s\\n' "$INSTRUMENTATION_OUTPUT"
+  printf '%s\n' "$INSTRUMENTATION_OUTPUT"
   if [[ "$ARM64_TRANSLATION" -eq 1 ]]; then
-    printf '%s\\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=1' \\
-      || fail "translated ARM64 smoke did not enable the PRoot seccomp compatibility switch"
+    if ! printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=1'; then
+      fail "translated ARM64 smoke did not enable the PRoot seccomp compatibility switch"
+    fi
   else
-    printf '%s\\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=unset' \\
-      || fail "native ARM64 smoke unexpectedly changed the default PRoot seccomp mode"
+    if ! printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=unset'; then
+      fail "native ARM64 smoke unexpectedly changed the default PRoot seccomp mode"
+    fi
   fi
   printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Eq 'OK \([0-9]+ tests?\)' \
     || fail "PRoot app-process instrumentation did not report a passing test"
