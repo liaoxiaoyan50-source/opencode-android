@@ -130,6 +130,12 @@ case PR_statfs: {
 		if (ret) {
 			return -EPERM;
 		}
+		if (rxid != rxid_ && rxid != -1)
+			ret = -EPERM;
+		if (exid != exid_ && exid != -1)
+			ret = -EPERM;
+		if (sxid != sxid_ && sxid != -1)
+			ret = -EPERM;
 }
 FIXTURE
 
