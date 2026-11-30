@@ -80,44 +80,45 @@ FIXTURE
 cat > "${PROOT}/src/syscall/socket.c" <<'FIXTURE'
 int translate_socketcall_enter(Tracee *tracee, word_t *address, int size)
 {
-    if (strlen(host_path) > sizeof_path) {
-        char *shorter_host_path;
-        Binding *binding;
+	if (strlen(host_path) > sizeof_path) {
+		char *shorter_host_path;
+		Binding *binding;
 
-        /* The translated path is too long to fit the sun_path
-         * array, so let's bind it to a shorter path.  */
-        shorter_host_path = create_temp_name(tracee->ctx, "proot");
-        if (shorter_host_path == NULL || strlen(shorter_host_path) > sizeof_path)
-            return -EINVAL;
+		/* The translated path is too long to fit the sun_path
+		 * array, so let's bind it to a shorter path.  */
+		shorter_host_path = create_temp_name(tracee->ctx, "proot");
+		if (shorter_host_path == NULL || strlen(shorter_host_path) > sizeof_path)
+			return -EINVAL;
 
-        (void) mktemp(shorter_host_path);
+		(void) mktemp(shorter_host_path);
 
-        if (strlen(shorter_host_path) > sizeof_path)
-            return -EINVAL;
+		if (strlen(shorter_host_path) > sizeof_path)
+			return -EINVAL;
 
-        strcpy(user_path, host_path);
-        status = detranslate_path(tracee, user_path, NULL);
-        if (status < 0)
-            return -EINVAL;
+		strcpy(user_path, host_path);
+		status = detranslate_path(tracee, user_path, NULL);
+		if (status < 0)
+			return -EINVAL;
 
-        binding = insort_binding3(tracee, tracee->ctx, shorter_host_path, user_path);
-        if (binding == NULL)
-            return -EINVAL;
+		binding = insort_binding3(tracee, tracee->ctx, shorter_host_path, user_path);
+		if (binding == NULL)
+			return -EINVAL;
 
-        talloc_reparent(tracee->ctx, binding, shorter_host_path);
-        strcpy(host_path, shorter_host_path);
-    }
+		talloc_reparent(tracee->ctx, binding, shorter_host_path);
+		strcpy(host_path, shorter_host_path);
+	}
 }
 FIXTURE
 
 cat > "${PROOT}/src/tracee/seccomp.c" <<'FIXTURE'
-        if (sysnum == PR_setresuid)
-            ret = getresuid(&rxid_, &exid_, &sxid_);
-        else if (sysnum == PR_setresgid)
-            ret = getresgid(&rxid_, &exid_, &sxid_);
-        if (ret) {
-            return -EPERM;
-        }
+		if (sysnum == PR_setresuid)
+			ret = getresuid(&rxid_, &exid_, &sxid_);
+		else if (sysnum == PR_setresgid)
+			ret = getresgid(&rxid_, &exid_, &sxid_);
+		if (ret) {
+			return -EPERM;
+		}
+}
 FIXTURE
 
 python3 "${PATCHER}" "${PROOT}"
@@ -159,7 +160,7 @@ assert 'talloc_asprintf(tracee->ctx, "%s/s", shorter_host_dir)' in socket
 assert "talloc_reparent(tracee->ctx, binding, (char *) shorter_host_dir);" in socket
 
 assert "else if (sysnum == PR_setresgid)" not in seccomp
-assert "else\\n            ret = getresgid" in seccomp
+assert "else\n\t\t\tret = getresgid" in seccomp
 print("PASS: pinned PRoot warning/security patches")
 PY
 
