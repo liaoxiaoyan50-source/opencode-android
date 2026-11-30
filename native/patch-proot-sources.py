@@ -197,6 +197,71 @@ def patch_sysvipc_shm(path: Path) -> bool:
     return write_if_changed(path, original, updated)
 
 
+def patch_socket_unix_path(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    if 'create_temp_directory(tracee->ctx, "proot")' in original:
+        if "mktemp(shorter_host_path)" in original:
+            raise PatchError(f"{path}: unsafe mktemp() remains after socket path patch")
+        if "talloc_reparent(tracee->ctx, binding, (char *) shorter_host_dir);" not in original:
+            raise PatchError(f"{path}: private socket directory is not owned by the binding")
+        return False
+
+    updated = replace_exact(
+        original,
+        "\t\tchar *shorter_host_path;\n\t\tBinding *binding;",
+        "\t\tchar *shorter_host_path;\n\t\tconst char *shorter_host_dir;\n\t\tBinding *binding;",
+        1,
+        "Unix socket path declarations",
+    )
+    old = (
+        "\t\t/* The translated path is too long to fit the sun_path\n"
+        "\t\t * array, so let's bind it to a shorter path.  */\n"
+        "\t\tshorter_host_path = create_temp_name(tracee->ctx, \"proot\");\n"
+        "\t\tif (shorter_host_path == NULL || strlen(shorter_host_path) > sizeof_path)\n"
+        "\t\t\treturn -EINVAL;\n"
+        "\n"
+        "\t\t(void) mktemp(shorter_host_path);\n"
+        "\n"
+        "\t\tif (strlen(shorter_host_path) > sizeof_path)\n"
+        "\t\t\treturn -EINVAL;"
+    )
+    new = (
+        "\t\t/* The translated path is too long to fit the sun_path array.\n"
+        "\t\t * Place the replacement socket inside a private temporary directory\n"
+        "\t\t * so the pathname is unique without the unsafe mktemp() race.  */\n"
+        "\t\tshorter_host_dir = create_temp_directory(tracee->ctx, \"proot\");\n"
+        "\t\tif (shorter_host_dir == NULL || strlen(shorter_host_dir) + 2 > sizeof_path)\n"
+        "\t\t\treturn -EINVAL;\n"
+        "\t\tshorter_host_path = talloc_asprintf(tracee->ctx, \"%s/s\", shorter_host_dir);\n"
+        "\t\tif (shorter_host_path == NULL)\n"
+        "\t\t\treturn -ENOMEM;"
+    )
+    updated = replace_exact(updated, old, new, 1, "Unix socket temporary pathname creation")
+    updated = replace_exact(
+        updated,
+        "\t\ttalloc_reparent(tracee->ctx, binding, shorter_host_path);",
+        "\t\ttalloc_reparent(tracee->ctx, binding, shorter_host_path);\n"
+        "\t\ttalloc_reparent(tracee->ctx, binding, (char *) shorter_host_dir);",
+        1,
+        "Unix socket private directory lifetime",
+    )
+    if "mktemp(shorter_host_path)" in updated:
+        raise PatchError(f"{path}: unsafe mktemp() remains after patch")
+    return write_if_changed(path, original, updated)
+
+
+def patch_seccomp_resgid(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    old = "\t\telse if (sysnum == PR_setresgid)\n\t\t\tret = getresgid(&rxid_, &exid_, &sxid_);"
+    new = "\t\telse\n\t\t\tret = getresgid(&rxid_, &exid_, &sxid_);"
+    if old not in original:
+        expected = new in original
+        if expected:
+            return False
+        raise PatchError(f"{path}: expected PR_setresuid/PR_setresgid case block not found")
+    return write_if_changed(path, original, replace_exact(original, old, new, 1, "seccomp credential return assignment"))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"Usage: {Path(sys.argv[0]).name} <proot-source-root>", file=sys.stderr)
@@ -205,16 +270,22 @@ def main() -> int:
     root = Path(sys.argv[1])
     port_switch = root / "src/extension/port_switch/port_switch.c"
     sysvipc_shm = root / "src/extension/sysvipc/sysvipc_shm.c"
-    for source in (port_switch, sysvipc_shm):
+    socket_unix = root / "src/syscall/socket.c"
+    seccomp = root / "src/tracee/seccomp.c"
+    for source in (port_switch, sysvipc_shm, socket_unix, seccomp):
         if not source.is_file():
             raise PatchError(f"expected pinned PRoot source file is missing: {source}")
 
     changed_port = patch_port_switch(port_switch)
     changed_shm = patch_sysvipc_shm(sysvipc_shm)
+    changed_socket = patch_socket_unix_path(socket_unix)
+    changed_seccomp = patch_seccomp_resgid(seccomp)
     print(
         "PRoot source patches: "
         f"port_switch={'updated' if changed_port else 'already clean'}, "
-        f"sysvipc_shm={'updated' if changed_shm else 'already clean'}"
+        f"sysvipc_shm={'updated' if changed_shm else 'already clean'}, "
+        f"socket_unix={'updated' if changed_socket else 'already clean'}, "
+        f"seccomp={'updated' if changed_seccomp else 'already clean'}"
     )
     return 0
 
