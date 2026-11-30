@@ -1,0 +1,77 @@
+package dev.opencode.mobile.engine
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Runs inside the target application process. ADB's x86_64 shell cannot be used
+ * to prove execution of an ARM64 APK binary on a translated Android app process.
+ */
+@RunWith(AndroidJUnit4::class)
+class ProotRuntimeSmokeTest {
+
+    @Test
+    fun appProcessCanExecuteProotAndItsExternalLoader() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val proot = File(nativeDir, "libproot.so")
+        val loader = File(nativeDir, "libproot-loader.so")
+
+        println("NATIVE_LIBRARY_DIR=${nativeDir.absolutePath}")
+        println("PROOT_BINARY=${proot.absolutePath}")
+        println("PROOT_LOADER=${loader.absolutePath}")
+
+        assertTrue("applicationInfo.nativeLibraryDir does not exist: $nativeDir", nativeDir.isDirectory)
+        assertTrue("libproot.so is missing: $proot", proot.isFile && proot.canRead())
+        assertTrue("libproot.so is not executable: $proot", proot.canExecute())
+        assertTrue("libproot-loader.so is missing: $loader", loader.isFile && loader.canRead())
+        assertTrue("libproot-loader.so is not executable: $loader", loader.canExecute())
+
+        val tempDir = File(context.cacheDir, "proot-instrumentation-smoke")
+        assertTrue("Could not create PRoot temporary directory: $tempDir",
+            tempDir.isDirectory || tempDir.mkdirs())
+        val output = File(tempDir, "proot-output.txt")
+        output.delete()
+
+        val marker = "PROOT_EXTERNAL_LOADER_SMOKE_OK"
+        val command = listOf(
+            proot.absolutePath,
+            "--kill-on-exit",
+            "-0",
+            "-w", "/system",
+            "-r", "/",
+            "-b", "/dev",
+            "-b", "/proc",
+            "-b", "/sys",
+            "/system/bin/sh",
+            "-c",
+            "printf '%s\\n' $marker",
+        )
+
+        val process = ProcessBuilder(command).apply {
+            environment()["PROOT_LOADER"] = loader.absolutePath
+            environment()["PROOT_TMP_DIR"] = tempDir.absolutePath
+            redirectErrorStream(true)
+            redirectOutput(output)
+        }.start()
+
+        val completed = process.waitFor(20, TimeUnit.SECONDS)
+        if (!completed) {
+            process.destroyForcibly()
+            process.waitFor(3, TimeUnit.SECONDS)
+        }
+        val log = runCatching { output.readText() }.getOrDefault("(no process output)")
+        println("PROOT_SMOKE_EXIT=${if (completed) process.exitValue() else "timeout"}")
+        println("PROOT_SMOKE_OUTPUT_BEGIN\n$log\nPROOT_SMOKE_OUTPUT_END")
+
+        assertTrue("PRoot guest command timed out after 20s:\n$log", completed)
+        assertEquals("PRoot failed to execute the guest shell:\n$log", 0, process.exitValue())
+        assertTrue("External PRoot loader did not run the guest command:\n$log", log.contains(marker))
+    }
+}
