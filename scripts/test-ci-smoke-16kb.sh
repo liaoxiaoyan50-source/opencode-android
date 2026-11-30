@@ -144,10 +144,10 @@ grep -q 'instrumentation failed' "${TMP}/instrumentation-failure.log"
 
 # A native crash may make am instrument return zero without printing test output.
 # The smoke wrapper must classify it as a process crash and preserve logcat evidence.
-if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \\
-  MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 MOCK_INSTRUMENT_CRASH=1 \\
-  MOCK_ADB_CALLS="${TMP}/instrumentation-crash.calls" \\
-  bash "${SMOKE}" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \\
+if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
+  MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 MOCK_INSTRUMENT_CRASH=1 \
+  MOCK_ADB_CALLS="${TMP}/instrumentation-crash.calls" \
+  bash "${SMOKE}" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
   > "${TMP}/instrumentation-crash.log" 2>&1; then
   echo 'FAIL: crashed PRoot instrumentation unexpectedly passed' >&2
   exit 1
