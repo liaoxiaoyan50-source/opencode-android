@@ -579,7 +579,7 @@ jobs:
 
       - name: Build app-process PRoot smoke APKs
         run: |
-          ./gradlew :app:assembleLiteDebugAndroidTest --stacktrace
+          ./gradlew :app:assembleLiteDebug :app:assembleLiteDebugAndroidTest --stacktrace
           mkdir -p runtime-test
           cp app/build/outputs/apk/lite/debug/app-lite-debug.apk runtime-test/app-lite-debug.apk
           cp app/build/outputs/apk/androidTest/lite/debug/app-lite-debug-androidTest.apk runtime-test/app-lite-debug-androidTest.apk
