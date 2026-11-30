@@ -8,6 +8,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "${TMP}/bin" "${TMP}/apk/lib/arm64-v8a"
 printf 'fixture-so\n' > "${TMP}/apk/lib/arm64-v8a/libproot.so"
 printf 'fixture-so\n' > "${TMP}/apk/lib/arm64-v8a/libproot-loader.so"
+printf 'fixture-so\n' > "${TMP}/apk/lib/arm64-v8a/libqemu_aarch64.so"
 python3 - "${TMP}/app.apk" "${TMP}/apk" <<'PY'
 import pathlib
 import sys
