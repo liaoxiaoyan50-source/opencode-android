@@ -61,7 +61,7 @@ MOCK_ADB
 chmod +x "${TMP}/bin/adb"
 
 # APKs missing a native library should fail with precise diagnostic output.
-python3 "${TMP}/missing-loader.apk" "${TMP}/apk" <<'PY'
+python3 - "${TMP}/missing-loader.apk" "${TMP}/apk" <<'PY'
 import pathlib, sys, zipfile
 apk, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 with zipfile.ZipFile(apk, "w") as archive:
