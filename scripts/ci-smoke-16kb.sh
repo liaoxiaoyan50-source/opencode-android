@@ -101,7 +101,7 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
   # Clear prior app-install noise so any process/native crash belongs to this test run.
   adb logcat -c >/dev/null 2>&1 || true
   set +e
-  INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "\${INSTRUMENTATION_ARGS[@]}" "\${TEST_PACKAGE_NAME}/\${INSTRUMENTATION_RUNNER}" 2>&1)"
+  INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${INSTRUMENTATION_ARGS[@]}" "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"
   INSTRUMENTATION_RC=$?
   set -e
   printf '%s\n' "$INSTRUMENTATION_OUTPUT"
