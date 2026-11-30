@@ -258,8 +258,6 @@ jobs:
       - name: Test Maven 429 retry helper
         run: bash scripts/test-gradle-test-retry.sh
 
-      - name: Test PRoot pinned source patches
-        run: bash scripts/test-proot-source-patches.sh
       - name: Compile Lite variant and run JVM tests
         env:
           TEST_LOG_FILE: unit-test.log
@@ -419,6 +417,9 @@ jobs:
             exit 1
           fi
           echo "编译断言通过: :app:compileFullDebugKotlin + :app:compileLiteDebugKotlin"
+
+      - name: Test PRoot pinned source patches
+        run: bash scripts/test-proot-source-patches.sh
 
       - name: Build host binaries (proot + qemu-user, 16KB aligned)
         run: |
