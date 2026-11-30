@@ -511,7 +511,7 @@ fi
 #   断言方向随之反转：从「NEEDED 必须为空」改为「NEEDED 每项必须命中白名单」——
 #   这才是安全核心：libtalloc.so 等自建库一旦出现在 NEEDED 即被拒绝
 #   （它们不在白名单，且运行期会真实加载失败）。
-ALLOWED_RE='^(liblog[.]so|libandroid[.]so|libc[.]so|libdl[.]so|libm[.]so|libstdc[+][+][.]so|libc[+][+]_shared[.]so)
+ALLOWED_RE="^(liblog[.]so|libandroid[.]so|libc[.]so|libdl[.]so|libm[.]so|libstdc[+][+][.]so|libc[+][+]_shared[.]so)$"
 NEEDED_LIST="$("$READELF" -d "$PROOT_BIN" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF);print $NF}' || true)"
 BAD=""
 while IFS= read -r _n; do
