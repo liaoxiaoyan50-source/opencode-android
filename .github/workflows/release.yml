@@ -577,6 +577,22 @@ jobs:
           done
           rm -rf "${TMP}"; exit ${RC}
 
+      - name: Build app-process PRoot smoke APKs
+        run: |
+          ./gradlew :app:assembleLiteDebugAndroidTest --stacktrace
+          mkdir -p runtime-test
+          cp app/build/outputs/apk/lite/debug/app-lite-debug.apk runtime-test/app-lite-debug.apk
+          cp app/build/outputs/apk/androidTest/lite/debug/app-lite-debug-androidTest.apk runtime-test/app-lite-debug-androidTest.apk
+          test -s runtime-test/app-lite-debug.apk
+          test -s runtime-test/app-lite-debug-androidTest.apk
+          ls -lh runtime-test/*.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: native-runtime-test
+          path: runtime-test/*.apk
+          if-no-files-found: error
+          retention-days: 30
       - name: Assert release bundle (四件套齐备 + 传输后完整性复核)
         run: |
           N_FULL=$(ls app/build/outputs/apk/full/release/*.apk | wc -l)
@@ -691,18 +707,14 @@ jobs:
           fi
 
   # ③ job_smoke_16kb: 16KB 模拟器冒烟
-  # 已知边界 (改造点②): full APK 为 arm64-v8a 单 ABI, 装入 x86_64-16k 模拟器必
-  # INSTALL_FAILED_NO_MATCHING_ABIS。tag 运行 = 硬断言 (发布口径); 冒烟运行 = 降级 ::warning,
-  # 断言 2 (安装) 失败则断言 3 (libproot --version) 一并跳过。断言 1 (PAGESIZE) 与模拟器启动
-  # 与 ABI 无关, 任何运行均硬断言。
+  # ARM64 PRoot/loader 执行验证由 Android instrumentation 在目标 App 进程内完成；
+  # 不再从 x86_64 ADB shell 直接 exec ARM64 ELF，也不再把 dumpsys 兼容字段作为真实库目录。
   job_smoke_16kb:
     needs: [job_android]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # [修复] 非 tag 推送时, 16KB 模拟器冒烟不阻断整条流水线(模拟器/镜像下载属易抖动的基础设施;
-    # 且 full APK 为 arm64 单 ABI, 装入 x86_64-16k 镜像本就是已知边界)。tag 发布仍严格要求。
-    # 真正的产品门禁在 job_android(编译断言/单测/Gate1/1b/4/四件套)。
-    continue-on-error: ${{ github.ref_type != 'tag' }}
+    # PR 和 tag 必须通过真实 app-process PRoot 检查；普通分支 push 仍允许模拟器基础设施偶发失败。
+    continue-on-error: ${{ github.event_name == 'push' && github.ref_type != 'tag' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -711,6 +723,9 @@ jobs:
 
       - uses: actions/download-artifact@v7
         with: { name: apks, path: apks/ }
+
+      - uses: actions/download-artifact@v7
+        with: { name: native-runtime-test, path: runtime-test/ }
 
       # [修复] 启用 KVM(硬件加速), ubuntu-latest 上运行 emulator 的前置(见 action README)
       - name: Enable KVM
@@ -733,7 +748,7 @@ jobs:
           emulator-options: >-
             -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           # This action executes each script line in a separate shell process. Keep this as one command.
-          script: bash scripts/ci-smoke-16kb.sh
+          script: bash scripts/ci-smoke-16kb.sh apks/full/release/app-full-release.apk runtime-test/app-lite-debug.apk runtime-test/app-lite-debug-androidTest.apk
 
   # ④ job_release: GitHub Release 发布 (仅 tag 运行; 冒烟运行在本 job 级 if 直接 skip)
   # job 级 if 与 needs 交互: needs 前置失败时默认 skip (if 内未用 failure()/always() 状态函数),
