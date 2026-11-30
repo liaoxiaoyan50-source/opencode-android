@@ -68,7 +68,7 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
   adb uninstall "$TEST_PACKAGE_NAME" >/dev/null 2>&1 || true
   adb uninstall "$PACKAGE_NAME" >/dev/null 2>&1 || true
   adb install -r "$TEST_APP_APK" || fail "无法安装 app-process smoke 目标 APK"
-  adb install -r "$TEST_APK" || fail "无法安装 Android instrumentation APK"
+  adb install -r -t "$TEST_APK" || fail "无法安装 Android instrumentation APK（包括 testOnly 测试包）"
 
   if ! INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"; then
     printf '%s\n' "$INSTRUMENTATION_OUTPUT" >&2
