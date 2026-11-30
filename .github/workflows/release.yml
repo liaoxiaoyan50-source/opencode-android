@@ -306,12 +306,19 @@ jobs:
       # 且始终预接受 SDK license, 为 AGP 未来缺组件自动安装兜底 (当前构建链不触发 sdkmanager)。
       # 本 step 未传任何 with: 输入, v3→v4 为零适配 drop-in; ANDROID_HOME 由 runner 镜像注入, 不依赖本 action。
       - uses: android-actions/setup-android@v4
+        with:
+          # Let the official Android CLI manage packages/licenses; setup-android only
+          # bootstraps the pinned command-line tools and exports ANDROID_HOME/PATH.
+          accept-android-sdk-licenses: false
+          packages: ''
 
       - name: Ensure pinned NDK (G-5)
         run: |
-          # 幂等: runner 已带该版本时 sdkmanager 直接跳过; 缺则安装 —— 锁定 NDK, 防镜像漂移
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
+          # Use Google's replacement for deprecated sdkmanager. The android binary
+          # is shipped alongside sdkmanager in cmdline-tools 22.0.
+          ANDROID_CLI="${ANDROID_HOME}/cmdline-tools/22.0/bin/android"
+          [ -x "${ANDROID_CLI}" ] || { echo "::error::Android CLI missing: ${ANDROID_CLI}"; exit 1; }
+          "${ANDROID_CLI}" sdk install platform-tools "ndk;${NDK_VERSION}"
 
       - name: Locate NDK (供 native 两脚本与 gate ① 使用)
         run: |
