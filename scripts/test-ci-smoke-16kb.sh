@@ -49,6 +49,11 @@ case "$*" in
   *"getprop ro.dalvik.vm.isa.arm64"*) printf '%s\r\n' "${MOCK_ARM64_ISA:-}" ;;
   *"am instrument"*)
     printf 'INSTRUMENTATION_STATUS: stream=ProotRuntimeSmokeTest\n'
+    if [[ "$*" == *"disable_proot_seccomp 1"* ]]; then
+      printf 'PROOT_NO_SECCOMP=1\n'
+    else
+      printf 'PROOT_NO_SECCOMP=unset\n'
+    fi
     if [[ "${MOCK_INSTRUMENT_RC:-0}" == "0" ]]; then
       printf 'OK (1 test)\n'
     else
@@ -101,6 +106,7 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
 grep -q 'ARM64_TRANSLATION=libndk_translation.so' "${TMP}/translated.log"
 grep -q 'APK_ABIS=arm64-v8a' "${TMP}/translated.log"
 grep -q 'PROOT_TRANSLATION_COMPAT=PROOT_NO_SECCOMP' "${TMP}/translated.log"
+grep -q 'PROOT_NO_SECCOMP=1' "${TMP}/translated.log"
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/translated.log"
 grep -q 'OK (1 test)' "${TMP}/translated.log"
 grep -q 'am instrument -w -r -e disable_proot_seccomp 1' "${TMP}/translated.calls"
@@ -112,6 +118,7 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
   > "${TMP}/arm64.log" 2>&1
 grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/arm64.log"
 grep -q 'APK_ABIS=arm64-v8a' "${TMP}/arm64.log"
+grep -q 'PROOT_NO_SECCOMP=unset' "${TMP}/arm64.log"
 if grep -q 'disable_proot_seccomp' "${TMP}/arm64.calls"; then
   echo 'FAIL: native ARM64 smoke must retain the default PRoot seccomp acceleration' >&2
   exit 1
