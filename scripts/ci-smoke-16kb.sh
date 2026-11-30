@@ -2,7 +2,11 @@
 set -Eeuo pipefail
 
 APK_PATH="${1:-apks/full/release/app-full-release.apk}"
+TEST_APP_APK="${2:-}"
+TEST_APK="${3:-}"
 PACKAGE_NAME="${PACKAGE_NAME:-dev.opencode.mobile}"
+TEST_PACKAGE_NAME="${TEST_PACKAGE_NAME:-dev.opencode.mobile.test}"
+INSTRUMENTATION_RUNNER="${INSTRUMENTATION_RUNNER:-androidx.test.runner.AndroidJUnitRunner}"
 
 fail() {
   echo "::error::$*" >&2
@@ -19,6 +23,11 @@ echo "PAGESIZE=${PAGE_SIZE}"
 
 APK_ABIS="$(unzip -Z1 "$APK_PATH" | awk -F/ 'NF == 3 && $1 == "lib" && $3 ~ /\.so$/ {print $2}' | sort -u)"
 [[ -n "$APK_ABIS" ]] || fail "APK 内未找到 lib/<abi>/*.so 原生库"
+for required in libproot.so libproot-loader.so libqemu_aarch64.so; do
+  unzip -Z1 "$APK_PATH" | grep -qx "lib/arm64-v8a/${required}" \
+    || fail "APK 内缺少 lib/arm64-v8a/${required}"
+done
+
 DEVICE_ABIS="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r' | tr ',' '\n' | sed '/^[[:space:]]*$/d')"
 [[ -n "$DEVICE_ABIS" ]] || fail "无法读取模拟器支持的 ABI 列表"
 echo "APK_ABIS=$(printf '%s' "$APK_ABIS" | paste -sd, -)"
@@ -33,51 +42,59 @@ while IFS= read -r apk_abi; do
   fi
 done <<< "$APK_ABIS"
 
-# Android 15 Google APIs x86_64 images may run ARM64 native code through
-# libndk_translation.so. A missing arm64-v8a entry in ro.product.cpu.abilist
-# alone is therefore not enough to classify the APK as ABI-incompatible.
+# Some x86_64 Android images run ARM64 APK processes through libndk_translation.
+# In that case the ARM64 executable must be tested from the translated app process,
+# not by invoking it directly from the x86_64 ADB shell.
 NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r\n')"
 ARM64_ISA="$(adb shell getprop ro.dalvik.vm.isa.arm64 | tr -d '\r\n')"
 ARM64_TRANSLATION=0
-if [[ "$NATIVE_BRIDGE" != "" && "$NATIVE_BRIDGE" != "0" && "$ARM64_ISA" != "" ]] \
+if [[ -n "$NATIVE_BRIDGE" && "$NATIVE_BRIDGE" != "0" && -n "$ARM64_ISA" ]] \
   && printf '%s\n' "$APK_ABIS" | grep -Fxq "arm64-v8a"; then
   ARM64_TRANSLATION=1
   echo "ARM64_TRANSLATION=${NATIVE_BRIDGE}"
   echo "ARM64_TRANSLATION_ISA=${ARM64_ISA}"
 fi
 
-if adb install -r "$APK_PATH"; then
-  if [[ "$ABI_MATCH" -eq 0 && "$ARM64_TRANSLATION" -eq 0 ]]; then
-    echo "NATIVE_RUNTIME_CHECK=skipped"
-    echo "INFO: APK 与 16 KB 模拟器没有共同 ABI，也没有 ARM64 native bridge；已验证页面大小和 APK 安装，跳过不适用的 PRoot 执行检查。"
-    echo "INFO: ARM64 ELF 对齐由 Gate 1/1b 验证；native runtime execution 需 arm64-v8a 设备或带 ARM64 native bridge 的模拟器。"
-  else
-    APP_DUMP="$(adb shell dumpsys package "$PACKAGE_NAME" | tr -d '\r')"
-    # Android releases differ in the field name: dumpsys can expose either
-    # nativeLibraryDir or legacyNativeLibraryDir.
-    LIBDIR="$(printf '%s\n' "$APP_DUMP" | sed -n 's/.*nativeLibraryDir=\([^ ]*\).*/\1/p' | head -n 1)"
-    LIBDIR_FIELD="nativeLibraryDir"
-    if [[ -z "$LIBDIR" ]]; then
-      LIBDIR="$(printf '%s\n' "$APP_DUMP" | sed -n 's/.*legacyNativeLibraryDir=\([^ ]*\).*/\1/p' | head -n 1)"
-      LIBDIR_FIELD="legacyNativeLibraryDir"
-    fi
-    PRIMARY_ABI="$(printf '%s\n' "$APP_DUMP" | sed -n 's/.*primaryCpuAbi=\([^ ]*\).*/\1/p' | head -n 1)"
-    echo "primaryCpuAbi=${PRIMARY_ABI}"
-    echo "${LIBDIR_FIELD}=${LIBDIR}"
-    [[ -n "$LIBDIR" && "$LIBDIR" != "null" ]] \
-      || fail "ARM64 可执行但 nativeLibraryDir 为空（package=${PACKAGE_NAME}，primaryCpuAbi=${PRIMARY_ABI:-unknown}，bridge=${NATIVE_BRIDGE:-none}）"
-    adb shell "[ -x '${LIBDIR}/libproot.so' ] && [ -x '${LIBDIR}/libproot-loader.so' ] && '${LIBDIR}/libproot.so' --version" \
-      || fail "nativeLibraryDir 中 PRoot/外置 loader 不存在、不可执行或 libproot --version 失败: ${LIBDIR}"
-    echo "NATIVE_RUNTIME_CHECK=executed"
-    echo "libproot + external loader OK: ${LIBDIR}"
+CAN_RUN_ARM64=0
+if [[ "$ABI_MATCH" -eq 1 || "$ARM64_TRANSLATION" -eq 1 ]]; then
+  CAN_RUN_ARM64=1
+fi
+
+if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
+  [[ -s "$TEST_APP_APK" ]] || fail "缺少 Lite Debug 测试目标 APK: ${TEST_APP_APK:-<未提供>}"
+  [[ -s "$TEST_APK" ]] || fail "缺少 Android instrumentation APK: ${TEST_APK:-<未提供>}"
+
+  echo "运行 Android app-process PRoot smoke: ${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}"
+  adb uninstall "$TEST_PACKAGE_NAME" >/dev/null 2>&1 || true
+  adb uninstall "$PACKAGE_NAME" >/dev/null 2>&1 || true
+  adb install -r "$TEST_APP_APK" || fail "无法安装 app-process smoke 目标 APK"
+  adb install -r "$TEST_APK" || fail "无法安装 Android instrumentation APK"
+
+  if ! INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"; then
+    printf '%s\n' "$INSTRUMENTATION_OUTPUT" >&2
+    fail "PRoot app-process instrumentation failed"
   fi
+  printf '%s\n' "$INSTRUMENTATION_OUTPUT"
+  printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Eq 'OK \([0-9]+ tests?\)' \
+    || fail "PRoot app-process instrumentation did not report a passing test"
+  echo "NATIVE_RUNTIME_CHECK=executed"
 else
-  if [[ "$ABI_MATCH" -eq 0 && "$ARM64_TRANSLATION" -eq 0 ]]; then
-    echo "NATIVE_RUNTIME_CHECK=skipped"
-    echo "INFO: APK 安装在无 ARM64 ABI/native bridge 的 16 KB 模拟器上失败；原生执行检查不适用。"
-    echo "INFO: ARM64 ELF 对齐由 Gate 1/1b 验证。"
+  echo "NATIVE_RUNTIME_CHECK=skipped"
+  echo "INFO: 16 KB image has no ARM64 ABI or ARM64 native bridge; PRoot execution is not supported by this emulator."
+  echo "INFO: ARM64 ELF alignment is still enforced by Gate 1/1b."
+fi
+
+# Verify the exact Full Release APK can still be installed after the instrumentation run.
+adb uninstall "$TEST_PACKAGE_NAME" >/dev/null 2>&1 || true
+adb uninstall "$PACKAGE_NAME" >/dev/null 2>&1 || true
+if adb install -r "$APK_PATH"; then
+  echo "RELEASE_APK_INSTALL=success"
+else
+  if [[ "$CAN_RUN_ARM64" -eq 0 ]]; then
+    echo "RELEASE_APK_INSTALL=unsupported-abi"
+    echo "INFO: Full APK is ARM64-only and this emulator has no ARM64 execution support."
   else
-    fail "设备 ABI/native bridge 支持 APK 架构，但 Full APK 安装失败"
+    fail "模拟器具备 ARM64 ABI/native bridge 支持，但 Full Release APK 安装失败"
   fi
 fi
 
