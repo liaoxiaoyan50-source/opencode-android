@@ -92,8 +92,8 @@ def patch_sysvipc_shm(path: Path) -> bool:
     )
     updated, declaration_count = declaration_pattern.subn(
         lambda m: (
-            f"{m.group(1)}char *path;\\n"
-            f"{m.group(1)}char *socket_dir;\\n"
+            f"{m.group(1)}char *path;\n"
+            f"{m.group(1)}char *socket_dir;\n"
             f"{m.group(1)}int socket_server_fd = socket"
         ),
         updated,
