@@ -60,6 +60,24 @@ esac
 MOCK_ADB
 chmod +x "${TMP}/bin/adb"
 
+# APKs missing a native library should fail with precise diagnostic output.
+python3 "${TMP}/missing-loader.apk" "${TMP}/apk" <<'PY'
+import pathlib, sys, zipfile
+apk, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(apk, "w") as archive:
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name != "libproot-loader.so":
+            archive.write(path, path.relative_to(root).as_posix())
+PY
+if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_ADB_CALLS="${TMP}/missing-loader.calls" \
+  bash "$SMOKE" "${TMP}/missing-loader.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
+  > "${TMP}/missing-loader.log" 2>&1; then
+  echo 'FAIL: APK missing loader entry unexpectedly passed validation' >&2
+  exit 1
+fi
+grep -q 'APK_NATIVE_ENTRIES:' "${TMP}/missing-loader.log"
+grep -q 'APK 原生库条目为空或不存在: lib/arm64-v8a/libproot-loader.so' "${TMP}/missing-loader.log"
+
 # An x86_64 image without an ARM64 ABI or native bridge must not claim execution coverage.
 PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64 \
   MOCK_NATIVE_BRIDGE=0 MOCK_ARM64_ISA='' MOCK_ADB_CALLS="${TMP}/unsupported.calls" \
