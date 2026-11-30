@@ -254,13 +254,161 @@ def patch_seccomp_resgid(path: Path) -> bool:
     original = path.read_text(encoding="utf-8")
     old = "\t\telse if (sysnum == PR_setresgid)\n\t\t\tret = getresgid(&rxid_, &exid_, &sxid_);"
     new = "\t\telse\n\t\t\tret = getresgid(&rxid_, &exid_, &sxid_);"
-    if old not in original:
-        expected = new in original
-        if expected:
-            return False
+    updated = original
+    if old in updated:
+        updated = replace_exact(updated, old, new, 1, "seccomp credential return assignment")
+    elif new not in updated:
         raise PatchError(f"{path}: expected PR_setresuid/PR_setresgid case block not found")
-    return write_if_changed(path, original, replace_exact(original, old, new, 1, "seccomp credential return assignment"))
 
+    for name in ("rxid", "exid", "sxid"):
+        signed = f"{name} != -1"
+        unsigned = f"{name} != (gid_t) -1"
+        if signed in updated:
+            updated = replace_exact(updated, signed, unsigned, 1, f"{name} unsigned sentinel comparison")
+        elif unsigned not in updated:
+            raise PatchError(f"{path}: expected {name} sentinel comparison not found")
+    return write_if_changed(path, original, updated)
+
+
+def patch_seccomp_statfs(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    if "if (statfs64(path, &my_statfs64) < 0)" in original:
+        if "status = statfs64(path, &my_statfs64)" in original or "\t\tint status;" in original:
+            raise PatchError(f"{path}: partially applied statfs return-value patch")
+        return False
+
+    updated = replace_exact(
+        original,
+        "\t\tint size;\n\t\tint status;\n\t\tchar path[PATH_MAX];",
+        "\t\tint size;\n\t\tchar path[PATH_MAX];",
+        1,
+        "statfs status declaration",
+    )
+    old = (
+        "\t\terrno = 0;\n"
+        "\t\tstatus = statfs64(path, &my_statfs64); \n"
+        "\t\tif (errno != 0) {\n"
+        "\t\t\tset_result_after_seccomp(tracee, -errno);\n"
+        "\t\t\tbreak;\n"
+        "\t\t}"
+    )
+    new = (
+        "\t\tif (statfs64(path, &my_statfs64) < 0) {\n"
+        "\t\t\tset_result_after_seccomp(tracee, -errno);\n"
+        "\t\t\tbreak;\n"
+        "\t\t}"
+    )
+    updated = replace_exact(updated, old, new, 1, "statfs64 return-value handling")
+    return write_if_changed(path, original, updated)
+
+
+def patch_fake_id0_permissions(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    old = (
+        "\tif(uses_real) {\n"
+        "\t\temulated_uid = config->ruid;\n"
+        "\t\temulated_gid = config->rgid;\n"
+        "\t}\n"
+        "\telse\n"
+        "\t\temulated_uid = config->euid;\n"
+        "\t\temulated_gid = config->egid;"
+    )
+    new = (
+        "\tif (uses_real) {\n"
+        "\t\temulated_uid = config->ruid;\n"
+        "\t\temulated_gid = config->rgid;\n"
+        "\t} else {\n"
+        "\t\temulated_uid = config->euid;\n"
+        "\t\temulated_gid = config->egid;\n"
+        "\t}"
+    )
+    if old not in original:
+        if new in original:
+            return False
+        raise PatchError(f"{path}: expected fake_id0 real/effective identity selection block not found")
+    return write_if_changed(path, original, replace_exact(original, old, new, 1, "fake_id0 identity selection braces"))
+
+
+def patch_chroot_realpath(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    old = "\trealpath(path, path_host_absolute);"
+    new = "\tif (realpath(path, path_host_absolute) == NULL)\n\t\treturn -errno;"
+    if old not in original:
+        if new in original:
+            return False
+        raise PatchError(f"{path}: expected chroot realpath call not found")
+    return write_if_changed(path, original, replace_exact(original, old, new, 1, "chroot realpath error handling"))
+
+
+def patch_ashmem_unused_parameter(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    old = (
+        "int ashmem_memfd_callback(Extension *extension, ExtensionEvent event, intptr_t data1, intptr_t data2)\n"
+        "{\n\tswitch (event)"
+    )
+    new = (
+        "int ashmem_memfd_callback(Extension *extension, ExtensionEvent event, intptr_t data1, intptr_t data2)\n"
+        "{\n\t(void) data2;\n\tswitch (event)"
+    )
+    if old not in original:
+        if "(void) data2;" in original:
+            return False
+        raise PatchError(f"{path}: expected ashmem callback signature not found")
+    return write_if_changed(path, original, replace_exact(original, old, new, 1, "ashmem unused callback parameter"))
+
+
+def patch_cli_instrumentation(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    old = (
+        "\tvoid *const pointers[] = { this_function, call_site };\n"
+        "\tchar **symbols = NULL;\n"
+        "\n"
+        "#ifdef __GLIBC__\n"
+        "\tsymbols = backtrace_symbols(pointers, 2);\n"
+        "#endif"
+    )
+    new = (
+        "\tchar **symbols = NULL;\n"
+        "\n"
+        "#ifdef __GLIBC__\n"
+        "\tvoid *const pointers[] = { this_function, call_site };\n"
+        "\tsymbols = backtrace_symbols(pointers, 2);\n"
+        "#endif"
+    )
+    if old not in original:
+        if new in original:
+            return False
+        raise PatchError(f"{path}: expected CLI instrumentation pointer declaration not found")
+    return write_if_changed(path, original, replace_exact(original, old, new, 1, "glibc-only backtrace pointer array"))
+
+
+def patch_ldso_known_flag(path: Path) -> bool:
+    original = path.read_text(encoding="utf-8")
+    if "bool is_known = false;" not in original:
+        if "#define PASSTHRU(name)" in original and "PASSTHRU(is_known," not in original:
+            return False
+        raise PatchError(f"{path}: expected LD_* passthrough macro and unused flag not found")
+
+    updated = replace_exact(original, "\t\tbool is_known = false;\n", "", 1, "unused LD_* known flag")
+    updated = replace_exact(
+        updated,
+        "#define PASSTHRU(check, name)",
+        "#define PASSTHRU(name)",
+        1,
+        "LD_* passthrough macro signature",
+    )
+    updated = replace_exact(
+        updated,
+        "\t\t\tcheck |= true;",
+        '\t\t\tif (strcmp(name, "LD_LIBRARY_PATH") == 0) has_seen_library_path = true;',
+        1,
+        "LD_LIBRARY_PATH tracking",
+    )
+    updated = replace_exact(updated, 'PASSTHRU(has_seen_library_path, "LD_LIBRARY_PATH")', 'PASSTHRU("LD_LIBRARY_PATH")', 1, "LD_LIBRARY_PATH passthrough call")
+    updated, count = re.subn(r'PASSTHRU\(is_known, ("LD_[A-Z_]+")\);', r'PASSTHRU(\1);', updated)
+    if count == 0:
+        raise PatchError(f"{path}: no unused LD_* passthrough calls were updated")
+    return write_if_changed(path, original, updated)
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -272,7 +420,12 @@ def main() -> int:
     sysvipc_shm = root / "src/extension/sysvipc/sysvipc_shm.c"
     socket_unix = root / "src/syscall/socket.c"
     seccomp = root / "src/tracee/seccomp.c"
-    for source in (port_switch, sysvipc_shm, socket_unix, seccomp):
+    helper_functions = root / "src/extension/fake_id0/helper_functions.c"
+    chroot = root / "src/extension/fake_id0/chroot.c"
+    ashmem = root / "src/extension/ashmem_memfd/ashmem_memfd.c"
+    cli = root / "src/cli/cli.c"
+    ldso = root / "src/execve/ldso.c"
+    for source in (port_switch, sysvipc_shm, socket_unix, seccomp, helper_functions, chroot, ashmem, cli, ldso):
         if not source.is_file():
             raise PatchError(f"expected pinned PRoot source file is missing: {source}")
 
@@ -280,12 +433,24 @@ def main() -> int:
     changed_shm = patch_sysvipc_shm(sysvipc_shm)
     changed_socket = patch_socket_unix_path(socket_unix)
     changed_seccomp = patch_seccomp_resgid(seccomp)
+    changed_statfs = patch_seccomp_statfs(seccomp)
+    changed_permissions = patch_fake_id0_permissions(helper_functions)
+    changed_chroot = patch_chroot_realpath(chroot)
+    changed_ashmem = patch_ashmem_unused_parameter(ashmem)
+    changed_cli = patch_cli_instrumentation(cli)
+    changed_ldso = patch_ldso_known_flag(ldso)
     print(
         "PRoot source patches: "
         f"port_switch={'updated' if changed_port else 'already clean'}, "
         f"sysvipc_shm={'updated' if changed_shm else 'already clean'}, "
         f"socket_unix={'updated' if changed_socket else 'already clean'}, "
-        f"seccomp={'updated' if changed_seccomp else 'already clean'}"
+        f"seccomp={'updated' if changed_seccomp else 'already clean'}, "
+        f"statfs={'updated' if changed_statfs else 'already clean'}, "
+        f"fake_id0_permissions={'updated' if changed_permissions else 'already clean'}, "
+        f"chroot_realpath={'updated' if changed_chroot else 'already clean'}, "
+        f"ashmem_unused_param={'updated' if changed_ashmem else 'already clean'}, "
+        f"cli_instrumentation={'updated' if changed_cli else 'already clean'}, "
+        f"ldso_flag={'updated' if changed_ldso else 'already clean'}"
     )
     return 0
 
