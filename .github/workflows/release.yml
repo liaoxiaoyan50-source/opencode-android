@@ -747,8 +747,9 @@ jobs:
           # 原 `arch: x86_64-16k` 直接被 action 拒绝 → 该 job 恒失败)。
           target: google_apis_ps16k
           arch: x86_64
+          # 2.5 GB caused Android lowmemorykiller to kill the app under instrumentation.
           emulator-options: >-
-            -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+            -memory 4096 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           # This action executes each script line in a separate shell process. Keep this as one command.
           script: bash scripts/ci-smoke-16kb.sh apks/full/release/app-full-release.apk runtime-test/app-lite-debug.apk runtime-test/app-lite-debug-androidTest.apk
 
