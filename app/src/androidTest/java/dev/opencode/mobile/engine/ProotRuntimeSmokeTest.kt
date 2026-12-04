@@ -72,7 +72,10 @@ class ProotRuntimeSmokeTest {
         }.start()
         println("PROOT_NO_SECCOMP=${if (disableProotSeccompForTranslation) "1" else "unset"}")
 
-        val completed = process.waitFor(20, TimeUnit.SECONDS)
+        // On the x86_64 16KB CI emulator, ARM64 PRoot runs through
+        // libndk_translation and can take longer than native-device execution.
+        // Keep a bounded timeout, but leave enough room for translated startup.
+        val completed = process.waitFor(60, TimeUnit.SECONDS)
         if (!completed) {
             process.destroyForcibly()
             process.waitFor(3, TimeUnit.SECONDS)
@@ -81,7 +84,7 @@ class ProotRuntimeSmokeTest {
         println("PROOT_SMOKE_EXIT=${if (completed) process.exitValue() else "timeout"}")
         println("PROOT_SMOKE_OUTPUT_BEGIN\n$log\nPROOT_SMOKE_OUTPUT_END")
 
-        assertTrue("PRoot guest command timed out after 20s:\n$log", completed)
+        assertTrue("PRoot guest command timed out after 60s:\n$log", completed)
         assertEquals("PRoot failed to execute the guest shell:\n$log", 0, process.exitValue())
         assertTrue("External PRoot loader did not run the guest command:\n$log", log.contains(marker))
     }
