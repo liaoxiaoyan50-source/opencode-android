@@ -106,7 +106,7 @@ fi
 # An x86_64 image with an ARM64 translation bridge still does not provide native
 # ARM64 runtime coverage. Keep the 16KB static APK gates, report an explicit skip,
 # and do not launch the known-crashing translated PRoot test.
-PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
+PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,arm64-v8a \
   MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 \
   MOCK_ADB_CALLS="${TMP}/translated.calls" \
   bash "$SMOKE" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \

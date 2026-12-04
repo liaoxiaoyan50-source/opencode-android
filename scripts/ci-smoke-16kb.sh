@@ -75,7 +75,9 @@ if [[ -n "$NATIVE_BRIDGE" && "$NATIVE_BRIDGE" != "0" && -n "$ARM64_ISA" ]] \
 fi
 
 CAN_RUN_ARM64=0
-if [[ "$ABI_MATCH" -eq 1 ]]; then
+# abilist can include ARM64 supplied by libndk_translation on an x86_64 image.
+# That is not native ARM64 execution; skip the runtime test on translated guests.
+if [[ "$ABI_MATCH" -eq 1 && "$ARM64_TRANSLATION" -eq 0 ]]; then
   CAN_RUN_ARM64=1
 fi
 
