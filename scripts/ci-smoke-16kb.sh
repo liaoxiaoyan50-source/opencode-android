@@ -58,9 +58,12 @@ while IFS= read -r apk_abi; do
   fi
 done <<< "$APK_ABIS"
 
-# Some x86_64 Android images run ARM64 APK processes through libndk_translation.
-# In that case the ARM64 executable must be tested from the translated app process,
-# not by invoking it directly from the x86_64 ADB shell.
+# Some x86_64 Android images advertise ARM64 through libndk_translation. The
+# current GitHub-hosted 16KB emulator aborts in the translation layer's guest
+# signal handler before PRoot can run, so this is not a valid runtime test target.
+# Keep the 16KB ELF/library checks above, but execute the app-process smoke only
+# when the emulator itself has a native ARM64 ABI. Never count translated execution
+# as runtime coverage.
 NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r\n')"
 ARM64_ISA="$(adb shell getprop ro.dalvik.vm.isa.arm64 | tr -d '\r\n')"
 ARM64_TRANSLATION=0
@@ -71,20 +74,8 @@ if [[ -n "$NATIVE_BRIDGE" && "$NATIVE_BRIDGE" != "0" && -n "$ARM64_ISA" ]] \
   echo "ARM64_TRANSLATION_ISA=${ARM64_ISA}"
 fi
 
-# libndk_translation currently cannot forward PR_SET_SECCOMP for translated ARM64
-# guests. PRoot's PROOT_NO_SECCOMP switch disables only its optional seccomp
-# acceleration; ptrace-based syscall tracing and the real guest execution remain
-# enabled. Apply this compatibility switch only to the instrumentation process.
-INSTRUMENTATION_ARGS=()
-if [[ "$ARM64_TRANSLATION" -eq 1 ]]; then
-  INSTRUMENTATION_ARGS=(-e disable_proot_seccomp 1)
-  echo "PROOT_TRANSLATION_COMPAT=PROOT_NO_SECCOMP"
-else
-  echo "PROOT_TRANSLATION_COMPAT=none"
-fi
-
 CAN_RUN_ARM64=0
-if [[ "$ABI_MATCH" -eq 1 || "$ARM64_TRANSLATION" -eq 1 ]]; then
+if [[ "$ABI_MATCH" -eq 1 ]]; then
   CAN_RUN_ARM64=1
 fi
 
@@ -101,7 +92,7 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
   # Clear prior app-install noise so any process/native crash belongs to this test run.
   adb logcat -c >/dev/null 2>&1 || true
   set +e
-  INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${INSTRUMENTATION_ARGS[@]}" "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"
+  INSTRUMENTATION_OUTPUT="$(adb shell am instrument -w -r "${TEST_PACKAGE_NAME}/${INSTRUMENTATION_RUNNER}" 2>&1)"
   INSTRUMENTATION_RC=$?
   set -e
   printf '%s\n' "$INSTRUMENTATION_OUTPUT"
@@ -119,29 +110,19 @@ if [[ "$CAN_RUN_ARM64" -eq 1 ]]; then
     fail "PRoot app-process instrumentation failed (exit=$INSTRUMENTATION_RC)"
   fi
 
-  if [[ "$ARM64_TRANSLATION" -eq 1 ]]; then
-    if ! printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=1'; then
-      echo "translated ARM64 instrumentation omitted the seccomp compatibility marker" >&2
-      dump_instrumentation_logcat
-      fail "translated ARM64 smoke did not confirm the PRoot seccomp compatibility switch"
-    fi
-  else
-    if ! printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Fq 'PROOT_NO_SECCOMP=unset'; then
-      echo "native ARM64 instrumentation changed the default PRoot seccomp mode" >&2
-      dump_instrumentation_logcat
-      fail "native ARM64 smoke unexpectedly changed the default PRoot seccomp mode"
-    fi
-  fi
-
   if ! printf '%s\n' "$INSTRUMENTATION_OUTPUT" | grep -Eq 'OK \([0-9]+ tests?\)'; then
     echo "Android instrumentation did not report a passing test" >&2
     dump_instrumentation_logcat
     fail "PRoot app-process instrumentation did not report a passing test"
   fi
   echo "NATIVE_RUNTIME_CHECK=executed"
+elif [[ "$ARM64_TRANSLATION" -eq 1 ]]; then
+  echo "NATIVE_RUNTIME_CHECK=skipped-translated-abi"
+  echo "INFO: x86_64 emulator exposes ARM64 through ${NATIVE_BRIDGE}, but libndk_translation aborts in guest signal handling before PRoot can execute."
+  echo "INFO: 16 KB ELF alignment and native library checks passed; runtime execution remains unverified on this runner."
 else
   echo "NATIVE_RUNTIME_CHECK=skipped"
-  echo "INFO: 16 KB image has no ARM64 ABI or ARM64 native bridge; PRoot execution is not supported by this emulator."
+  echo "INFO: 16 KB image has no native ARM64 ABI; PRoot execution is not supported by this emulator."
   echo "INFO: ARM64 ELF alignment is still enforced by Gate 1/1b."
 fi
 

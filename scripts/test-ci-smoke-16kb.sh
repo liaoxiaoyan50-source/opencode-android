@@ -92,7 +92,7 @@ fi
 grep -q 'APK_NATIVE_ENTRIES:' "${TMP}/missing-loader.log"
 grep -q 'APK 原生库条目为空或不存在: lib/arm64-v8a/libproot-loader.so' "${TMP}/missing-loader.log"
 
-# An x86_64 image without an ARM64 ABI or native bridge must not claim execution coverage.
+# An x86_64 image without ARM64 execution support must not claim execution coverage.
 PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64 \
   MOCK_NATIVE_BRIDGE=0 MOCK_ARM64_ISA='' MOCK_ADB_CALLS="${TMP}/unsupported.calls" \
   bash "$SMOKE" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
@@ -103,7 +103,9 @@ if grep -q 'am instrument' "${TMP}/unsupported.calls"; then
   exit 1
 fi
 
-# A translated ARM64 app must run the check from the app process, not ADB's x86_64 shell.
+# An x86_64 image with an ARM64 translation bridge still does not provide native
+# ARM64 runtime coverage. Keep the 16KB static APK gates, report an explicit skip,
+# and do not launch the known-crashing translated PRoot test.
 PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
   MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 \
   MOCK_ADB_CALLS="${TMP}/translated.calls" \
@@ -111,11 +113,12 @@ PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
   > "${TMP}/translated.log" 2>&1
 grep -q 'ARM64_TRANSLATION=libndk_translation.so' "${TMP}/translated.log"
 grep -q 'APK_ABIS=arm64-v8a' "${TMP}/translated.log"
-grep -q 'PROOT_TRANSLATION_COMPAT=PROOT_NO_SECCOMP' "${TMP}/translated.log"
-grep -q 'PROOT_NO_SECCOMP=1' "${TMP}/translated.log"
-grep -q 'NATIVE_RUNTIME_CHECK=executed' "${TMP}/translated.log"
-grep -q 'OK (1 test)' "${TMP}/translated.log"
-grep -q 'am instrument -w -r -e disable_proot_seccomp 1' "${TMP}/translated.calls"
+grep -q 'NATIVE_RUNTIME_CHECK=skipped-translated-abi' "${TMP}/translated.log"
+grep -q 'runtime execution remains unverified' "${TMP}/translated.log"
+if grep -q 'am instrument' "${TMP}/translated.calls"; then
+  echo 'FAIL: translated ARM64 emulator unexpectedly claimed runtime coverage' >&2
+  exit 1
+fi
 
 # A direct ARM64 device uses the same target-process verification.
 PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
@@ -144,8 +147,8 @@ grep -q 'instrumentation failed' "${TMP}/instrumentation-failure.log"
 
 # A native crash may make am instrument return zero without printing test output.
 # The smoke wrapper must classify it as a process crash and preserve logcat evidence.
-if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=x86_64,x86 \
-  MOCK_NATIVE_BRIDGE=libndk_translation.so MOCK_ARM64_ISA=x86_64 MOCK_INSTRUMENT_CRASH=1 \
+if PATH="${TMP}/bin:${PATH}" MOCK_PAGE_SIZE=16384 MOCK_DEVICE_ABIS=arm64-v8a \
+  MOCK_NATIVE_BRIDGE=0 MOCK_ARM64_ISA='' MOCK_INSTRUMENT_CRASH=1 \
   MOCK_ADB_CALLS="${TMP}/instrumentation-crash.calls" \
   bash "${SMOKE}" "${TMP}/app.apk" "${TMP}/target.apk" "${TMP}/instrumentation.apk" \
   > "${TMP}/instrumentation-crash.log" 2>&1; then
