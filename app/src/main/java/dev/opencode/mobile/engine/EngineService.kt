@@ -810,6 +810,11 @@ class EngineService : Service() {
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
             "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
+        val binds = mutableListOf(
+            "-b", "/dev", "-b", "/proc", "-b", "/sys",
+            "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
+            "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
+        )
         // Shared Android storage is mounted only when the user granted the system access permission.
         val sharedStorageRoot = resolveSharedStorageRoot()
         binds.addAll(buildSharedStorageBindArguments(rootfs, sharedStorageRoot))
