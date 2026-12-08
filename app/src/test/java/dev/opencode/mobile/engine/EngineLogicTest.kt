@@ -59,6 +59,42 @@ class EngineLogicTest {
     }
 
     @Test
+    fun sharedStorageBindArgumentsCreateAndTargetTheActualGuestMountPoint() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-bind").toFile()
+        try {
+            assertEquals(emptyList(), buildSharedStorageBindArguments(rootfs, null))
+            assertFalse(java.io.File(rootfs, "sdcard").exists())
+
+            assertEquals(
+                listOf("-b", "/storage/emulated/0:/sdcard"),
+                buildSharedStorageBindArguments(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ptySocketBaseStaysWithinSockaddrUnixPathLength() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-pty").toFile()
+        try {
+            assertEquals("/x", preparePtySocketDirectory(rootfs))
+            assertTrue(java.io.File(rootfs, "x").isDirectory)
+            val socketPath = java.io.File(
+                java.io.File(rootfs, "x/opencode-pty-0"),
+                "0".repeat(32) + ".sock",
+            )
+            assertTrue(
+                socketPath.absolutePath.toByteArray(Charsets.UTF_8).size + 1 <= 108,
+                "PTY socket path including NUL must fit sockaddr_un.sun_path",
+            )
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `shared storage mount point rejects a conflicting non-directory`() {
         val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs").toFile()
         try {
