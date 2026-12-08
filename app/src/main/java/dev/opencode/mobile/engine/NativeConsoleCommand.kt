@@ -53,10 +53,26 @@ object NativeConsoleCommand {
         val hasMount = marker("__OPENCODE_MOUNT__")?.isNotBlank() == true || lines.drop(1).any { it == "mount" || it.endsWith("/mount") }
         val hasChroot = marker("__OPENCODE_CHROOT__")?.isNotBlank() == true || lines.drop(1).any { it == "chroot" || it.endsWith("/chroot") }
         val namespaceMarker = marker("__OPENCODE_MOUNT_NS__")
-        val usesExistingPrivateMountNamespace = namespaceMarker == "existing"
+        val appMountNamespace = marker("__OPENCODE_APP_MOUNT_NS__")?.takeIf(String::isNotBlank)
+        val selfMountNamespace = marker("__OPENCODE_SELF_MOUNT_NS__")?.takeIf(String::isNotBlank)
+        val sharedMounts = marker("__OPENCODE_SHARED_MOUNTS__")
+        val isolationError = when {
+            appMountNamespace == null || selfMountNamespace == null ->
+                "无法读取 OpenCode App 与 su 的 mount namespace，拒绝启用 Chroot"
+            appMountNamespace == selfMountNamespace ->
+                "su 与 OpenCode 官方 Web 引擎共用 mount namespace；为防止 Chroot 改动 Web 的挂载，已阻止启动"
+            sharedMounts == "yes" ->
+                "su 的 mount namespace 仍包含 shared mount，Chroot 挂载可能传播到其他进程，已阻止启动"
+            sharedMounts != "no" ->
+                "无法确认 su 的 mount propagation 已隔离，已阻止启动"
+            else -> null
+        }
+        val usesExistingPrivateMountNamespace =
+            namespaceMarker == "existing" && isolationError == null
         val canCreateMountNamespace = namespaceMarker == "ok" || namespaceMarker == "created" ||
             lines.any { it == "MOUNT_NS_OK" }
         val mountNamespaceError = marker("__OPENCODE_MOUNT_NS_ERROR__")?.takeIf(String::isNotBlank)
+            ?: isolationError
         val capabilitySummary = effectiveCapabilitiesHex?.let { "CapEff=0x$it" } ?: "CapEff 不可读取"
         val diagnostic = when {
             exitCode != 0 -> "Root 探测命令退出，代码 $exitCode：$output"
@@ -92,11 +108,13 @@ object NativeConsoleCommand {
     private const val CAP_SYS_CHROOT = 18
     private const val CAP_SYS_ADMIN = 21
 
-    internal fun buildChrootProbeCommand(probePath: String): String {
+    internal fun buildChrootProbeCommand(probePath: String, appPid: Int = 1): String {
+        require(appPid > 0) { "appPid must be a positive process id" }
         val d = "\$"
         val quotedPath = shellQuote(probePath)
         return listOf(
             "PROBE_DIR=$quotedPath",
+            "APP_PID=$appPid",
             "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
             "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
             "CAP_EFF=${d}(awk '/^CapEff:/ { print ${d}2; exit }' /proc/self/status 2>/dev/null || true)",
@@ -106,7 +124,9 @@ object NativeConsoleCommand {
             "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
             "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
             "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
+            "APP_NS=${d}(readlink /proc/${d}APP_PID/ns/mnt 2>/dev/null || true)",
             "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
+            "SHARED_MOUNTS=${d}(awk '{ for (i=7; i<=NF; i++) if (${d}i ~ /^shared:[0-9]+$/) found=1 } END { print found ? \"yes\" : \"no\" }' /proc/self/mountinfo 2>/dev/null || echo unknown)",
             "ROOT_MOUNT_LINE=${d}(awk '${d}5==\"/\" { print; exit }' /proc/self/mountinfo 2>/dev/null || true)",
             "ROOT_PRIVATE=no",
             "if [ -n \"${d}ROOT_MOUNT_LINE\" ]; then ROOT_PRIVATE=yes; case \" ${d}ROOT_MOUNT_LINE \" in *\" shared:\"*|*\" master:\"*|*\" propagate_from:\"*) ROOT_PRIVATE=no ;; esac; fi",
@@ -114,14 +134,23 @@ object NativeConsoleCommand {
             "MOUNT_NS_ERROR=",
             "if [ -z \"${d}SELF_NS\" ] || [ -z \"${d}ROOT_NS\" ]; then",
             "  MOUNT_NS_ERROR=\"cannot read mount namespace identity\"",
+            "elif [ -z \"${d}APP_NS\" ]; then",
+            "  MOUNT_NS_ERROR=\"cannot read OpenCode app mount namespace\"",
+            "elif [ \"${d}SELF_NS\" = \"${d}APP_NS\" ]; then",
+            "  MOUNT_NS_ERROR=\"su shares OpenCode app mount namespace\"",
             "elif [ \"${d}SELF_NS\" = \"${d}ROOT_NS\" ]; then",
             "  MOUNT_NS_ERROR=\"su is still in PID 1 mount namespace\"",
+            "elif [ \"${d}SHARED_MOUNTS\" != no ]; then",
+            "  MOUNT_NS_ERROR=\"shared mount propagation detected or could not be checked\"",
             "elif [ \"${d}ROOT_PRIVATE\" != yes ]; then",
             "  MOUNT_NS_ERROR=\"root mount is still shared or mountinfo could not be read\"",
             "elif MOUNT_NS_ERROR=${d}(mount -t tmpfs tmpfs \"${d}PROBE_DIR\" 2>&1); then",
             "  if umount \"${d}PROBE_DIR\" 2>/dev/null; then MOUNT_NS=existing; else MOUNT_NS_ERROR=\"temporary tmpfs mount succeeded but umount failed\"; umount \"${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
             "fi",
             "MOUNT_NS_ERROR=${d}(printf '%s' \"${d}MOUNT_NS_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
+            "echo __OPENCODE_APP_MOUNT_NS__=${d}APP_NS",
+            "echo __OPENCODE_SELF_MOUNT_NS__=${d}SELF_NS",
+            "echo __OPENCODE_SHARED_MOUNTS__=${d}SHARED_MOUNTS",
             "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
             "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_NS_ERROR",
             "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
