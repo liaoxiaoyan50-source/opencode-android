@@ -184,6 +184,7 @@ class NativeConsoleSession private constructor(
                             workspace = workspace.absolutePath,
                             authDir = authDir.absolutePath,
                             unshareCommand = capabilities.unshareCommand ?: "unshare",
+                            useExistingPrivateMountNamespace = capabilities.usesExistingPrivateMountNamespace,
                         ),
                     )
                 }
