@@ -727,6 +727,15 @@ class EngineService : Service() {
 
         val sharedStorageRoot = resolveSharedStorageRoot()
         prepareSharedStorageMountPoint(rootfs, sharedStorageRoot)
+        if (sharedStorageRoot != null) {
+            // Preserve the same guest convenience path as the PRoot backend.
+            runCatching {
+                val link = File(rootfs, "root/sdcard")
+                link.parentFile?.mkdirs()
+                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
+                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+            }
+        }
         val launch = WebChrootCommand.buildServerCommand(
             rootfs = rootfs.absolutePath,
             workspace = workspaceDir.absolutePath,
