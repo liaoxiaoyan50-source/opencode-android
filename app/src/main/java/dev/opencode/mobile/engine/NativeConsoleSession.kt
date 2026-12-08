@@ -98,13 +98,13 @@ class NativeConsoleSession private constructor(
         private const val MAX_INPUT_CHARS = 8_192
         private const val MAX_OUTPUT_CHARS = 64 * 1024
 
-        fun probeChrootCapabilities(timeoutSeconds: Long = 12): ChrootCapabilities {
+        fun probeChrootCapabilities(timeoutSeconds: Long = 30): ChrootCapabilities {
             val probe = """
                 id -u
                 command -v unshare
                 command -v mount
                 command -v chroot
-                unshare -m true >/dev/null 2>&1 && echo MOUNT_NS_OK
+                unshare -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs /dev && umount /dev' >/dev/null 2>&1 && echo MOUNT_NS_OK
             """.trimIndent()
             val process = runCatching {
                 ProcessBuilder("su", "-c", probe)
