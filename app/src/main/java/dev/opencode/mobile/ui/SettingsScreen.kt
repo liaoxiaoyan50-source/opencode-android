@@ -164,7 +164,7 @@ object KeyVault {
 // ─────────────────────────── 设置页 UI ───────────────────────────
 
 @Composable
-fun SettingsScreen(app: AppController, onBack: () -> Unit) {
+fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val engineState by EngineBus.state.collectAsState()
@@ -200,6 +200,14 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
             .padding(bottom = 14.dp),
     ) {
         SimpleTopBar(title = "设置", onBack = onBack)
+
+        SectionCard("Ubuntu 原生控制台") {
+            Text(
+                "打开独立的 Ubuntu 命令控制台。普通设备使用 PRoot；已 Root 且具备挂载命名空间能力的设备可以切换到 Chroot。此设置不会改变后台 OpenCode Web 服务的运行方式。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = onOpenConsole) { Text("打开原生控制台") }
+        }
 
         SectionCard("官方 Web UI 缩放") {
             Text(
