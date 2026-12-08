@@ -39,7 +39,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("mount \"\$WORKSPACE\" \"\$ROOTFS_VIEW/workspace\""))
         assertTrue(script.contains("mount \"\$AUTH_DIR\" \"\$ROOTFS_VIEW/root/.config/opencode\""))
         assertTrue(script.contains("mount \"\$STORAGE_ROOT\" \"\$ROOTFS_VIEW/sdcard\""))
-        assertTrue(script.contains("cd \"\\$ROOTFS_VIEW\""))
+        assertTrue(script.contains("cd \"\$ROOTFS_VIEW\""))
         assertTrue(script.contains("exec chroot \"\$ROOTFS_VIEW\""))
         assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
         assertTrue(script.contains("OPENCODE_PTY_SOCKET_DIR=\"\$PTY_SOCKET_DIR\""))
