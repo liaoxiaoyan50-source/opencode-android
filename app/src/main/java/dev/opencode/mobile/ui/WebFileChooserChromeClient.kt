@@ -1,5 +1,6 @@
 package dev.opencode.mobile.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.webkit.ValueCallback
@@ -49,7 +50,24 @@ internal class WebFileChooserChromeClient(
 
     /** Deliver the Android Activity Result back to the exact WebView request that opened it. */
     fun onActivityResult(resultCode: Int, data: Intent?) {
-        complete(FileChooserParams.parseResult(resultCode, data))
+        complete(parsePickerResult(resultCode, data))
+    }
+
+    /**
+     * Parse the standard ACTION_GET_CONTENT / FileChooserParams picker contract without
+     * calling WebViewFactory. This also keeps the bridge testable on Robolectric, where
+     * the system WebView provider is not installed.
+     */
+    private fun parsePickerResult(resultCode: Int, data: Intent?): Array<Uri>? {
+        if (resultCode != Activity.RESULT_OK || data == null) return null
+        val clip = data.clipData
+        if (clip != null) {
+            return (0 until clip.itemCount)
+                .mapNotNull { index -> clip.getItemAt(index).uri }
+                .takeIf { it.isNotEmpty() }
+                ?.toTypedArray()
+        }
+        return data.data?.let { arrayOf(it) }
     }
 
     /** Complete a pending request when the WebView leaves composition or the Activity closes. */
