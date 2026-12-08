@@ -11,7 +11,7 @@ class NativeConsoleCommandTest {
     fun `root probe requires uid zero and all namespace tools`() {
         val ready = NativeConsoleCommand.parseChrootCapabilities(
             0,
-            "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\n",
+            "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\nMOUNT_NS_OK\n",
         )
         assertTrue(ready.available)
 
@@ -26,6 +26,12 @@ class NativeConsoleCommandTest {
             "0\n\n/system/bin/mount\n/system/bin/chroot\n",
         )
         assertFalse(missingNamespace.available)
+
+        val namespaceBlocked = NativeConsoleCommand.parseChrootCapabilities(
+            0,
+            "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\n",
+        )
+        assertFalse(namespaceBlocked.available)
 
         val denied = NativeConsoleCommand.parseChrootCapabilities(
             1,
