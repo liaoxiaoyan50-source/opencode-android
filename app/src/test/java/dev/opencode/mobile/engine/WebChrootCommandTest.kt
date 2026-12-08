@@ -33,7 +33,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("ROOT_PRIVATE"))
         assertTrue(script.contains("mount -t tmpfs"))
         assertTrue(script.contains("mount -o remount,bind,exec /mnt/rootfs"))
-        assertTrue(script.contains("mount -o bind /dev"))
+        assertTrue(script.contains("mount /dev \"\\$ROOTFS_VIEW/dev\""))
         assertTrue(script.contains("mount -t proc -o ro,nosuid,nodev,noexec"))
         assertTrue(script.contains("mount -t sysfs -o ro"))
         assertTrue(script.contains("mount \"\$WORKSPACE\" \"\$ROOTFS_VIEW/workspace\""))
