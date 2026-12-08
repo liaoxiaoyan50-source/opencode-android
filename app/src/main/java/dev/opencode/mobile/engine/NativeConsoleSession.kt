@@ -121,7 +121,7 @@ class NativeConsoleSession private constructor(
 
         fun probeChrootCapabilities(timeoutSeconds: Long = 30): ChrootCapabilities {
             val probePath = "/data/local/tmp/opencode-mount-probe-${android.os.Process.myPid()}"
-            val probe = NativeConsoleCommand.buildChrootProbeCommand(probePath)
+            val probe = NativeConsoleCommand.buildChrootProbeCommand(probePath, appPid = android.os.Process.myPid())
             val process = runCatching {
                 ProcessBuilder("su", "-c", probe)
                     .redirectErrorStream(true)
