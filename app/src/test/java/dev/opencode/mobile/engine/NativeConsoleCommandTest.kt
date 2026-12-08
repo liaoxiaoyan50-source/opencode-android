@@ -221,7 +221,7 @@ class NativeConsoleCommandTest {
         )
         val script = command[2]
 
-        assertTrue(script.contains("mount /dev \"$ROOTFS_VIEW/dev\""))
+        assertTrue(script.contains("mount /dev \"${'$'}ROOTFS_VIEW/dev\""))
         assertTrue(script.contains("ROOTFS_VIEW/dev"))
         assertFalse(script.contains("for device in null zero random urandom tty"))
         assertFalse(script.contains("losetup"))
@@ -240,7 +240,7 @@ class NativeConsoleCommandTest {
         val script = command[2]
         assertFalse(script.contains("unshare -m"))
         assertFalse(script.contains("mount --make-rprivate /"))
-        assertTrue(script.contains("mount \"$ROOTFS\" /mnt/rootfs"))
+        assertTrue(script.contains("mount \"${'$'}ROOTFS\" /mnt/rootfs"))
         assertTrue(script.contains("mount -o remount,bind,exec /mnt/rootfs"))
         assertTrue(script.contains("ROOTFS_VIEW=/mnt/rootfs"))
         assertTrue(script.contains("mount /dev \"$ROOTFS_VIEW/dev\""))
