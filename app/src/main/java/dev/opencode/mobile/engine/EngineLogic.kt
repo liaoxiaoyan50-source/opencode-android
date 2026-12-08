@@ -9,6 +9,21 @@ package dev.opencode.mobile.engine
 
 import java.io.File
 
+/**
+ * Why the engine is being booted.
+ *
+ * A normal app/service startup must recover a CLI update interrupted by process death.
+ * An in-process restart initiated by the updater must keep the backup in place until the
+ * new server passes its authenticated /api/info and version checks.
+ */
+internal enum class EngineBootReason {
+    APP_STARTUP,
+    CLI_UPDATE_RESTART,
+}
+
+internal fun shouldRecoverPendingCliUpdate(reason: EngineBootReason): Boolean =
+    reason == EngineBootReason.APP_STARTUP
+
 /** 语义化版本比较(X.Y.Z); 预发布后缀(如 -local)忽略, 非数字段按 0。返回 <0/0/>0 */
 internal fun compareSemver(a: String, b: String): Int {
     fun parts(s: String) = s.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
