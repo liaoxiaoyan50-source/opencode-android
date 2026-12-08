@@ -44,7 +44,7 @@ class NativeConsoleCommandTest {
     fun `probe command discovers Android Toybox unshare and performs a temporary isolated mount`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
         assertTrue(probe.contains("toybox --list"))
-        assertTrue(probe.contains("unshare -m"))
+        assertTrue(probe.contains("UNSHARE_PATH"))
         assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
         assertTrue(probe.contains("mount --make-rprivate /"))
         assertFalse(probe.contains("mount -t tmpfs tmpfs /dev"))
