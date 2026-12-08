@@ -40,6 +40,32 @@ class NativeConsoleCommandTest {
         assertTrue(capabilities.statusMessage.contains("mount namespace"))
     }
 
+
+    @Test
+    fun `existing KernelSU private mount namespace enables Chroot without unshare`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_UNSHARE__=",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=existing",
+        ).joinToString("\\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertTrue(capabilities.isRoot)
+        assertTrue(capabilities.available)
+    }
+
+    @Test
+    fun `root probe checks whether KernelSU already isolated the mount namespace`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
+
+        assertTrue(probe.contains("/proc/self/ns/mnt"))
+        assertTrue(probe.contains("/proc/1/ns/mnt"))
+        assertTrue(probe.contains("MOUNT_NS=existing"))
+    }
+
     @Test
     fun `probe command discovers Android Toybox unshare and performs a temporary isolated mount`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
