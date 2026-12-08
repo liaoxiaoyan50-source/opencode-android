@@ -29,7 +29,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("/proc/\$APP_PID/ns/mnt"))
         assertTrue(script.contains("/proc/self/ns/mnt"))
         assertTrue(script.contains("/proc/1/ns/mnt"))
-        assertTrue(script.contains("unshare -m --propagation private"))
+        assertTrue(script.contains("exec \"\\$eta_busybox\" unshare -m --propagation private"))
         assertTrue(script.contains("/data/adb/ksu/bin/busybox"))
         assertTrue(script.contains("SHARED_MOUNTS"))
         assertTrue(script.contains("ROOT_PRIVATE"))
