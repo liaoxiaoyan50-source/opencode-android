@@ -93,7 +93,7 @@ object NativeConsoleCommand {
     private const val CAP_SYS_ADMIN = 21
 
     internal fun buildChrootProbeCommand(probePath: String): String {
-        val d = "\$"
+        val d = "\\$"
         val quotedPath = shellQuote(probePath)
         return listOf(
             "PROBE_DIR=$quotedPath",
@@ -104,29 +104,29 @@ object NativeConsoleCommand {
             "echo __OPENCODE_CAP_EFF__=${d}CAP_EFF",
             "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
             "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
-            "mkdir -p \\"${d}PROBE_DIR\\" 2>/dev/null || true",
+            "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
             "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
             "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
-            "ROOT_MOUNT_LINE=${d}(awk '\\$5==\\"/\\" { print; exit }' /proc/self/mountinfo 2>/dev/null || true)",
+            "ROOT_MOUNT_LINE=${d}(awk '${d}5==\"/\" { print; exit }' /proc/self/mountinfo 2>/dev/null || true)",
             "ROOT_PRIVATE=no",
-            "if [ -n \\"${d}ROOT_MOUNT_LINE\\" ]; then ROOT_PRIVATE=yes; case \\" ${d}ROOT_MOUNT_LINE \\" in *\\" shared:\\"*|*\\" master:\\"*|*\\" propagate_from:\\"*) ROOT_PRIVATE=no ;; esac; fi",
+            "if [ -n \"${d}ROOT_MOUNT_LINE\" ]; then ROOT_PRIVATE=yes; case \" ${d}ROOT_MOUNT_LINE \" in *\" shared:\"*|*\" master:\"*|*\" propagate_from:\"*) ROOT_PRIVATE=no ;; esac; fi",
             "MOUNT_NS=blocked",
             "MOUNT_NS_ERROR=",
-            "if [ -z \\"${d}SELF_NS\\" ] || [ -z \\"${d}ROOT_NS\\" ]; then",
-            "  MOUNT_NS_ERROR=\\"cannot read mount namespace identity\\"",
-            "elif [ \\"${d}SELF_NS\\" = \\"${d}ROOT_NS\\" ]; then",
-            "  MOUNT_NS_ERROR=\\"su is still in PID 1 mount namespace\\"",
-            "elif [ \\"${d}ROOT_PRIVATE\\" != yes ]; then",
-            "  MOUNT_NS_ERROR=\\"root mount is still shared or mountinfo could not be read\\"",
-            "elif MOUNT_NS_ERROR=${d}(mount -t tmpfs tmpfs \\"${d}PROBE_DIR\\" 2>&1); then",
-            "  if umount \\"${d}PROBE_DIR\\" 2>/dev/null; then MOUNT_NS=existing; else MOUNT_NS_ERROR=\\"temporary tmpfs mount succeeded but umount failed\\"; umount \\"${d}PROBE_DIR\\" >/dev/null 2>&1 || true; fi",
+            "if [ -z \"${d}SELF_NS\" ] || [ -z \"${d}ROOT_NS\" ]; then",
+            "  MOUNT_NS_ERROR=\"cannot read mount namespace identity\"",
+            "elif [ \"${d}SELF_NS\" = \"${d}ROOT_NS\" ]; then",
+            "  MOUNT_NS_ERROR=\"su is still in PID 1 mount namespace\"",
+            "elif [ \"${d}ROOT_PRIVATE\" != yes ]; then",
+            "  MOUNT_NS_ERROR=\"root mount is still shared or mountinfo could not be read\"",
+            "elif MOUNT_NS_ERROR=${d}(mount -t tmpfs tmpfs \"${d}PROBE_DIR\" 2>&1); then",
+            "  if umount \"${d}PROBE_DIR\" 2>/dev/null; then MOUNT_NS=existing; else MOUNT_NS_ERROR=\"temporary tmpfs mount succeeded but umount failed\"; umount \"${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
             "fi",
-            "MOUNT_NS_ERROR=${d}(printf '%s' \\"${d}MOUNT_NS_ERROR\\" | tr '\\\\n' ' ' | tr '\\\\r' ' ')",
+            "MOUNT_NS_ERROR=${d}(printf '%s' \"${d}MOUNT_NS_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
             "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
             "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_NS_ERROR",
-            "rmdir \\"${d}PROBE_DIR\\" 2>/dev/null || true",
+            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
-        ).joinToString(\\"\\n\\")
+        ).joinToString("\\n")
     }
     fun buildProotCommand(
         nativeDir: String,
