@@ -86,6 +86,7 @@ object NativeConsoleCommand {
         val safeRows = rows.coerceIn(10, 100)
         val safeColumns = columns.coerceIn(30, 240)
         val guestShell = "stty rows $safeRows cols $safeColumns; exec /bin/bash -i"
+        val scriptCommand = shellQuote(guestShell)
         val isolatedMountScript = """
             set -eu
             ROOTFS=\$1
