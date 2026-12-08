@@ -29,6 +29,8 @@ class WebChrootCommandTest {
         assertTrue(script.contains("/proc/\$APP_PID/ns/mnt"))
         assertTrue(script.contains("/proc/self/ns/mnt"))
         assertTrue(script.contains("/proc/1/ns/mnt"))
+        assertTrue(script.contains("unshare -m --propagation private"))
+        assertTrue(script.contains("/data/adb/ksu/bin/busybox"))
         assertTrue(script.contains("SHARED_MOUNTS"))
         assertTrue(script.contains("ROOT_PRIVATE"))
         assertTrue(script.contains("mount -t tmpfs"))
@@ -44,7 +46,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
         assertTrue(script.contains("OPENCODE_PTY_SOCKET_DIR=\"\$PTY_SOCKET_DIR\""))
         assertTrue(script.indexOf("Chroot refusing") < script.indexOf("mount -t tmpfs"))
-        assertFalse(script.contains("unshare -m"))
+        assertTrue(script.contains("unshare -m --propagation private"))
         assertFalse(script.contains("0123456789abcdef0123456789abcdef"))
         assertTrue(launch.stdinPayload.startsWith("0123456789abcdef0123456789abcdef\n"))
     }
@@ -64,6 +66,24 @@ class WebChrootCommandTest {
         )
 
         assertFalse(launch.command.last().contains("/storage/emulated/0"))
+    }
+
+    @Test
+    fun webChrootProbeUsesRootBusyBoxUnshareAndVerifiesTheNewNamespace() {
+        val command = WebChrootCommand.buildProbeCommand(appPid = 4242)
+        val script = command.last()
+
+        assertEquals("su", command.first())
+        assertEquals("-c", command[1])
+        assertTrue(script.contains("/data/adb/ksu/bin/busybox"))
+        assertTrue(script.contains("unshare -m --propagation private"))
+        assertTrue(script.contains("/proc/4242/ns/mnt"))
+        assertTrue(script.contains("/proc/self/ns/mnt"))
+        assertTrue(script.contains("/proc/1/ns/mnt"))
+        assertTrue(script.contains("CAP_SYS_ADMIN"))
+        assertTrue(script.contains("CAP_SYS_CHROOT"))
+        assertTrue(script.contains("mount -t tmpfs"))
+        assertTrue(script.contains("__OPENCODE_MOUNT_NS__"))
     }
 
     @Test
