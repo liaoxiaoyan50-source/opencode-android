@@ -91,7 +91,7 @@ class NativeConsoleCommandTest {
         )
 
         assertTrue(probe.contains("APP_PID=4242"))
-        assertTrue(probe.contains("/proc/\\$APP_PID/ns/mnt"))
+        assertTrue(probe.contains("/proc/\$APP_PID/ns/mnt"))
         assertTrue(probe.contains("SELF_NS") && probe.contains("APP_NS"))
         assertTrue(probe.contains("su shares OpenCode app mount namespace"))
         assertTrue(probe.contains("__OPENCODE_APP_MOUNT_NS__"))
