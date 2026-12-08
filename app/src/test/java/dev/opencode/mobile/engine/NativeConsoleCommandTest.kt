@@ -149,7 +149,7 @@ class NativeConsoleCommandTest {
     }
 
     @Test
-    fun `root probe checks only the root mount propagation record`() {
+    fun `root probe checks app namespace and every shared mount propagation record`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
 
         assertTrue(probe.contains("/proc/self/ns/mnt"))
