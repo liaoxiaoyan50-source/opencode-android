@@ -109,7 +109,7 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        notice = "首次检测 Root 权限时，系统可能弹出 Superuser 授权窗口。"
+        notice = "正在通过 su 验证 Root，并在独立临时目录中测试 mount namespace…"
         val capabilities = withContext(Dispatchers.IO) {
             NativeConsoleSession.probeChrootCapabilities()
         }
@@ -201,7 +201,7 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
             when {
                 !rootProbeFinished -> "正在检查 Root 授权与挂载命令…"
                 chrootCapabilities?.available == true -> "Root 已授权：可在 PRoot / Chroot 之间切换。"
-                else -> "当前设备没有可用的 Root / mount namespace 环境；Chroot 已禁用，PRoot 仍可使用。"
+                else -> chrootCapabilities?.diagnostic ?: "Chroot 环境检测失败；PRoot 仍可使用。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
