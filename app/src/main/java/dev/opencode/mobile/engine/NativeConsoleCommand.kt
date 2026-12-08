@@ -29,7 +29,7 @@ object NativeConsoleCommand {
         }
         val taggedUid = marker("__OPENCODE_UID__")
         val isRoot = (taggedUid ?: lines.firstOrNull()) == "0"
-        val unshareCommand = marker("__OPENCODE_UNSHARE__")?.takeIf(String::isNotBlank)
+        val unshareCommand = marker("__OPENCODE_UNSHARE__")?.takeIf(String::isNotBlank)?.let { value -> if (value == "toybox" || value.endsWith("/toybox")) "toybox" else "unshare" }
         val hasUnshare = unshareCommand != null || lines.drop(1).any { it == "unshare" || it.endsWith("/unshare") }
         val hasMount = marker("__OPENCODE_MOUNT__")?.isNotBlank() == true || lines.drop(1).any { it == "mount" || it.endsWith("/mount") }
         val hasChroot = marker("__OPENCODE_CHROOT__")?.isNotBlank() == true || lines.drop(1).any { it == "chroot" || it.endsWith("/chroot") }
