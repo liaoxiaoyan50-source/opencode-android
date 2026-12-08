@@ -17,8 +17,8 @@ class AnsiOutputSanitizerTest {
     @Test
     fun `handles control sequences split across stream chunks`() {
         val filter = AnsiOutputSanitizer()
-        assertEquals("hello", filter.accept("\u001B[32"))
-        assertEquals(" world", filter.accept("mhello\u001B[0m world").removePrefix("m"))
+        assertEquals("", filter.accept("\u001B[32"))
+        assertEquals("hello world", filter.accept("mhello\u001B[0m world"))
     }
 
     @Test
