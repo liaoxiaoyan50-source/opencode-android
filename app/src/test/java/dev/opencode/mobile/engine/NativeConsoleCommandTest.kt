@@ -69,6 +69,50 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `root probe reports missing CAP_SYS_ADMIN instead of generic namespace failure`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000040000",
+            "__OPENCODE_UNSHARE__=unshare",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=blocked",
+            "__OPENCODE_MOUNT_NS_ERROR__=unshare: Operation not permitted",
+        ).joinToString("\\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertTrue(capabilities.statusMessage.contains("CAP_SYS_ADMIN"))
+        assertTrue(capabilities.statusMessage.contains("CapEff"))
+    }
+
+    @Test
+    fun `root probe checks both capabilities required for Chroot`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000200000",
+            "__OPENCODE_UNSHARE__=unshare",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=existing",
+        ).joinToString("\\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertTrue(capabilities.statusMessage.contains("CAP_SYS_CHROOT"))
+    }
+
+    @Test
+    fun `root probe collects effective capabilities and mount namespace diagnostics`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
+
+        assertTrue(probe.contains("/proc/self/status"))
+        assertTrue(probe.contains("__OPENCODE_CAP_EFF__"))
+        assertTrue(probe.contains("__OPENCODE_MOUNT_NS_ERROR__"))
+        assertTrue(probe.contains("/proc/self/mountinfo"))
+    }
+
+    @Test
     fun `probe command discovers Android Toybox unshare and performs a temporary isolated mount`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
         assertTrue(probe.contains("toybox --list"))
