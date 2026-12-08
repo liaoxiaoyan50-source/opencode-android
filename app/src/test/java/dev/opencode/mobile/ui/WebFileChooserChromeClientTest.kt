@@ -7,6 +7,7 @@ import android.webkit.ValueCallback
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -63,7 +64,11 @@ class WebFileChooserChromeClientTest {
         val callback = RecordingCallback()
         val first = Uri.parse("content://com.example.documents/document/first")
         val second = Uri.parse("content://com.example.documents/document/second")
-        val clip = android.content.ClipData.newUri(null, "selected", first).apply {
+        val clip = android.content.ClipData.newUri(
+            RuntimeEnvironment.getApplication().contentResolver,
+            "selected",
+            first,
+        ).apply {
             addItem(android.content.ClipData.Item(second))
         }
 
