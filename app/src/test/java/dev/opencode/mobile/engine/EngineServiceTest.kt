@@ -41,8 +41,8 @@ class EngineServiceTest {
         // Keep the guest Unix socket under a short, pre-created /tmp path for PRoot.
         assertTrue(cmd.contains("XDG_STATE_HOME=/root/.local/state"))
         assertTrue(cmd.contains("TMPDIR=/root/.local/tmp"))
-        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/tmp/ocp"))
-        assertTrue(java.io.File(RuntimeEnvironment.getApplication().filesDir, "rootfs/tmp/ocp").isDirectory)
+        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/x"), "PTY socket base must stay short inside the PRoot rootfs")
+        assertTrue(java.io.File(RuntimeEnvironment.getApplication().filesDir, "rootfs/x").isDirectory)
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")
         assertTrue(cmd.none { it.endsWith(":/sdcard") }, "未经授权不得暴露 /sdcard")
