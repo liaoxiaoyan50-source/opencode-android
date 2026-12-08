@@ -387,14 +387,7 @@ class EngineService : Service() {
 
         // Prefer a real KernelSU Root Chroot for the official Web server. PRoot remains
         // the compatibility backend only when the device cannot prove UID 0 + private mounts.
-        val rootCapabilities = runCatching {
-            NativeConsoleSession.probeChrootCapabilities(timeoutSeconds = 20)
-        }.getOrElse {
-            ChrootCapabilities(
-                isRoot = false, hasUnshare = false, hasMount = false, hasChroot = false,
-                diagnostic = "Root Chroot 探测异常：${it.javaClass.simpleName}",
-            )
-        }
+        val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
         webUsesRootChroot = rootCapabilities.available
         webRootChrootStatus = rootCapabilities.statusMessage
         if (webUsesRootChroot) {
@@ -657,6 +650,55 @@ class EngineService : Service() {
                 )
             }
             .start()
+    }
+
+    /** Probe the exact Eta-style BusyBox unshare path used by the Web Chroot launcher. */
+    private fun probeWebChrootCapabilities(timeoutSeconds: Long): ChrootCapabilities {
+        val command = runCatching {
+            WebChrootCommand.buildProbeCommand(android.os.Process.myPid())
+        }.getOrElse {
+            return ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "Root Chroot 探测命令无效：${it.javaClass.simpleName}",
+            )
+        }
+        val process = runCatching {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        }.getOrElse {
+            return ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "无法启动 su/BusyBox unshare：${it.javaClass.simpleName}",
+            )
+        }
+        return try {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return ChrootCapabilities(
+                    isRoot = false,
+                    hasUnshare = false,
+                    hasMount = false,
+                    hasChroot = false,
+                    diagnostic = "KernelSU BusyBox unshare 探测超时。",
+                )
+            }
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            NativeConsoleCommand.parseChrootCapabilities(process.exitValue(), output)
+        } catch (error: Exception) {
+            process.destroyForcibly()
+            ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "Root Chroot 探测失败：${error.javaClass.simpleName}",
+            )
+        }
     }
 
     /** Start the official Web server and all PTY descendants inside one real Root Chroot. */
