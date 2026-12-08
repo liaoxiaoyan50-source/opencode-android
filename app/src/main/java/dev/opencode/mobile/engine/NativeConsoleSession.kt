@@ -183,7 +183,6 @@ class NativeConsoleSession private constructor(
                             rootfs = rootfs.absolutePath,
                             workspace = workspace.absolutePath,
                             authDir = authDir.absolutePath,
-                            unshareCommand = capabilities.unshareCommand ?: "unshare",
                             useExistingPrivateMountNamespace = capabilities.usesExistingPrivateMountNamespace,
                         ),
                     )
