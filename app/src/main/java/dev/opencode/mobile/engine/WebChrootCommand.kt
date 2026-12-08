@@ -87,8 +87,13 @@ internal object WebChrootCommand {
         require(appPid > 0) { "appPid must be a positive process id" }
         val outerScript = listOf(
             "set -eu",
+            "echo __OPENCODE_UID__=\$(id -u)",
+            "echo __OPENCODE_CAP_EFF__=\$(awk '/^CapEff:/ { print \$2; exit }' /proc/self/status 2>/dev/null || true)",
+            "echo __OPENCODE_MOUNT__=\(command -v mount 2>/dev/null || true)",
+            "echo __OPENCODE_CHROOT__=\(command -v chroot 2>/dev/null || true)",
             busyBoxDiscoveryScript(),
             "[ -n \"\$eta_busybox\" ] || { echo '[Chroot] KernelSU BusyBox is unavailable' >&2; exit 127; }",
+            "echo __OPENCODE_UNSHARE__=busybox",
             "exec \"\$eta_busybox\" unshare -m --propagation private " +
                 "\"\$eta_busybox\" sh -c ${NativeConsoleCommand.shellQuote(isolatedProbeScript(appPid))}",
         ).joinToString("\n")
