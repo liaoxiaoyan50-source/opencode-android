@@ -211,6 +211,7 @@ class NativeConsoleSession private constructor(
                             authDir = authDir.absolutePath,
                             useExistingPrivateMountNamespace = capabilities.usesExistingPrivateMountNamespace,
                             sharedStorageRoot = sharedStorageRoot,
+                            appPid = android.os.Process.myPid(),
                         ),
                     )
                 }
