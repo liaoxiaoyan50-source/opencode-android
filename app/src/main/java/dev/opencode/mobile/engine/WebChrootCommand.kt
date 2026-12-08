@@ -3,10 +3,9 @@ package dev.opencode.mobile.engine
 /**
  * Builds the privileged launcher for the official OpenCode Web server.
  *
- * The su process must already be in a KernelSU-provided private mount namespace.
- * The launcher rechecks that invariant immediately before the first mount, then
- * bind-mounts only the app workspace, OpenCode config and explicitly authorized
- * shared storage into a temporary executable view of the existing rootfs.
+ * KernelSU grants the real UID 0 process. Its BusyBox unshare creates a private
+ * mount namespace before any mount is performed. The server, detached PTY
+ * daemon and every shell it creates inherit this namespace and the chroot.
  */
 internal data class WebChrootLaunch(
     val command: List<String>,
@@ -14,6 +13,92 @@ internal data class WebChrootLaunch(
 )
 
 internal object WebChrootCommand {
+    private val busyBoxCandidates = listOf(
+        "/data/adb/magisk/busybox",
+        "/data/adb/ksu/bin/busybox",
+        "/data/adb/ap/bin/busybox",
+        "/system/xbin/busybox",
+        "/system/bin/busybox",
+    )
+
+    private fun busyBoxDiscoveryScript(): String {
+        val candidates = busyBoxCandidates.joinToString(" ") { NativeConsoleCommand.shellQuote(it) }
+        return "eta_busybox=''; " +
+            "for eta_candidate in $candidates; do " +
+            "if [ -x \"\$eta_candidate\" ]; then eta_busybox=\"\$eta_candidate\"; break; fi; " +
+            "done; " +
+            "if [ -z \"\$eta_busybox\" ] && command -v busybox >/dev/null 2>&1; then " +
+            "eta_busybox=\$(command -v busybox); fi"
+    }
+
+    private fun isolatedProbeScript(appPid: Int): String {
+        val d = '$'
+        return listOf(
+            "set -eu",
+            "APP_PID=$appPid",
+            "PROBE_DIR=/data/local/tmp/opencode-web-mount-probe-$appPid",
+            "mkdir -p \"${d}PROBE_DIR\"",
+            "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
+            "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
+            "CAP_EFF=${d}(awk '/^CapEff:/ { print ${d}2; exit }' /proc/self/status 2>/dev/null || true)",
+            "echo __OPENCODE_UID__=${d}(id -u)",
+            "echo __OPENCODE_CAP_EFF__=${d}CAP_EFF",
+            "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
+            "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
+            "APP_NS=${d}(readlink /proc/${d}APP_PID/ns/mnt 2>/dev/null || true)",
+            "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
+            "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
+            "SHARED_MOUNTS=${d}(awk '{ for (i=7; i<=NF; i++) if (${d}i ~ /^shared:[0-9]+$/) found=1 } END { print found ? \"yes\" : \"no\" }' /proc/self/mountinfo 2>/dev/null || echo unknown)",
+            "ROOT_MOUNT_LINE=${d}(awk '${d}5==\"/\" { print; exit }' /proc/self/mountinfo 2>/dev/null || true)",
+            "ROOT_PRIVATE=no",
+            "if [ -n \"${d}ROOT_MOUNT_LINE\" ]; then",
+            "  ROOT_PRIVATE=yes",
+            "  case \" ${d}ROOT_MOUNT_LINE \" in *\" shared:\"*|*\" master:\"*|*\" propagate_from:\"*) ROOT_PRIVATE=no ;; esac",
+            "fi",
+            "MOUNT_NS=blocked",
+            "MOUNT_NS_ERROR=",
+            "if [ \"${d}(id -u)\" != 0 ]; then",
+            "  MOUNT_NS_ERROR='su did not provide UID 0'",
+            "elif [ -z \"${d}CAP_EFF\" ] || [ -z \"${d}MOUNT_PATH\" ] || [ -z \"${d}CHROOT_PATH\" ]; then",
+            "  MOUNT_NS_ERROR='required capabilities or mount/chroot commands are unavailable'",
+            "elif [ -z \"${d}APP_NS\" ] || [ -z \"${d}SELF_NS\" ] || [ -z \"${d}ROOT_NS\" ]; then",
+            "  MOUNT_NS_ERROR='cannot read mount namespace identity'",
+            "elif [ \"${d}SELF_NS\" = \"${d}APP_NS\" ] || [ \"${d}SELF_NS\" = \"${d}ROOT_NS\" ]; then",
+            "  MOUNT_NS_ERROR='unshare did not create an isolated mount namespace'",
+            "elif [ \"${d}SHARED_MOUNTS\" != no ] || [ \"${d}ROOT_PRIVATE\" != yes ]; then",
+            "  MOUNT_NS_ERROR='shared mount propagation detected or cannot be verified'",
+            "elif mount -t tmpfs tmpfs \"${d}PROBE_DIR\" 2>/dev/null; then",
+            "  if umount \"${d}PROBE_DIR\" 2>/dev/null; then MOUNT_NS=existing; else MOUNT_NS_ERROR='temporary tmpfs mount succeeded but umount failed'; umount \"${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
+            "else",
+            "  MOUNT_NS_ERROR='private mount namespace cannot create a temporary tmpfs mount'",
+            "fi",
+            "MOUNT_NS_ERROR=${d}(printf '%s' \"${d}MOUNT_NS_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
+            "echo __OPENCODE_APP_MOUNT_NS__=${d}APP_NS",
+            "echo __OPENCODE_SELF_MOUNT_NS__=${d}SELF_NS",
+            "echo __OPENCODE_SHARED_MOUNTS__=${d}SHARED_MOUNTS",
+            "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
+            "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_NS_ERROR",
+            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
+            "exit 0",
+        ).joinToString("\n")
+    }
+
+    fun buildProbeCommand(appPid: Int): List<String> {
+        require(appPid > 0) { "appPid must be a positive process id" }
+        val outerScript = listOf(
+            "set -eu",
+            busyBoxDiscoveryScript(),
+            "[ -n \"\$eta_busybox\" ] || { echo '[Chroot] KernelSU BusyBox is unavailable' >&2; exit 127; }",
+            "\"\$eta_busybox\" unshare -m --propagation private " +
+                "\"\$eta_busybox\" sh -c ${NativeConsoleCommand.shellQuote(isolatedProbeScript(appPid))}",
+        ).joinToString("\n")
+        return listOf(
+            "su",
+            "-c",
+            "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(outerScript)}",
+        )
+    }
+
     fun buildServerCommand(
         rootfs: String,
         workspace: String,
@@ -38,22 +123,18 @@ internal object WebChrootCommand {
         }
 
         val d = '$'
-        val script = listOf(
+        val innerScript = listOf(
             "set -eu",
-            // Secrets and proxy values arrive over stdin, never as visible su arguments.
-            "IFS= read -r OC_PASSWORD || { echo '[Chroot] missing startup password' >&2; exit 126; }",
-            "IFS= read -r OC_PROXY || { echo '[Chroot] missing startup proxy' >&2; exit 126; }",
             "ROOTFS=${NativeConsoleCommand.shellQuote(rootfs)}",
             "WORKSPACE=${NativeConsoleCommand.shellQuote(workspace)}",
             "AUTH_DIR=${NativeConsoleCommand.shellQuote(authDir)}",
             "STORAGE_ROOT=${NativeConsoleCommand.shellQuote(sharedStorageRoot.orEmpty())}",
             "APP_PID=$appPid",
             "PTY_SOCKET_DIR=${NativeConsoleCommand.shellQuote(ptySocketDir)}",
-            "if [ \"$(id -u)\" != 0 ]; then echo '[Chroot] su did not provide UID 0' >&2; exit 126; fi",
+            "if [ \"${d}(id -u)\" != 0 ]; then echo '[Chroot] su did not provide UID 0' >&2; exit 126; fi",
             "[ -d \"${d}ROOTFS\" ] || { echo '[Chroot] Ubuntu rootfs is missing' >&2; exit 126; }",
             "[ -d \"${d}WORKSPACE\" ] || { echo '[Chroot] workspace is missing' >&2; exit 126; }",
             "[ -d \"${d}AUTH_DIR\" ] || { echo '[Chroot] OpenCode config is missing' >&2; exit 126; }",
-            // Never make mounts until the actual su process is proven isolated.
             "APP_NS=${d}(readlink /proc/${d}APP_PID/ns/mnt 2>/dev/null || true)",
             "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
             "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
@@ -68,8 +149,6 @@ internal object WebChrootCommand {
             "  echo '[Chroot] Chroot refusing: mount namespace is not private and isolated from Android' >&2",
             "  exit 125",
             "fi",
-            // Mount the app-private rootfs through a private tmpfs view so exec can be
-            // enabled locally without remounting the host /data filesystem.
             "mkdir -p /mnt",
             "mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /mnt",
             "mkdir -p /mnt/rootfs",
@@ -94,15 +173,27 @@ internal object WebChrootCommand {
             "  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\",
             "  XDG_DATA_HOME=/root/.local/share XDG_STATE_HOME=/root/.local/state TMPDIR=/root/.local/tmp \\",
             "  OPENCODE_PTY_SOCKET_DIR=\"${d}PTY_SOCKET_DIR\" \\",
-            "  OPENCODE_PASSWORD=\"${d}OC_PASSWORD\" HTTP_PROXY=\"${d}OC_PROXY\" HTTPS_PROXY=\"${d}OC_PROXY\" \\",
+            "  OPENCODE_PASSWORD=\"\$OC_PASSWORD\" HTTP_PROXY=\"\$OC_PROXY\" HTTPS_PROXY=\"\$OC_PROXY\" \\",
             "  NO_PROXY=127.0.0.1,localhost opencode serve --hostname 127.0.0.1 --port $port",
+        ).joinToString("\n")
+
+        val outerScript = listOf(
+            "set -eu",
+            // Secrets arrive over stdin, never as visible su arguments.
+            "IFS= read -r OC_PASSWORD || { echo '[Chroot] missing startup password' >&2; exit 126; }",
+            "IFS= read -r OC_PROXY || { echo '[Chroot] missing startup proxy' >&2; exit 126; }",
+            "export OC_PASSWORD OC_PROXY",
+            busyBoxDiscoveryScript(),
+            "[ -n \"\$eta_busybox\" ] || { echo '[Chroot] KernelSU BusyBox is unavailable' >&2; exit 127; }",
+            "\"\$eta_busybox\" unshare -m --propagation private " +
+                "\"\$eta_busybox\" sh -c ${NativeConsoleCommand.shellQuote(innerScript)}",
         ).joinToString("\n")
 
         return WebChrootLaunch(
             command = listOf(
                 "su",
                 "-c",
-                "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(script)}",
+                "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(outerScript)}",
             ),
             stdinPayload = "$password\n$proxy\n",
         )
