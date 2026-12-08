@@ -54,7 +54,7 @@ object NativeConsoleCommand {
             "  echo MOUNT_NS_FAILED",
             "fi",
             "rmdir \"\$PROBE_DIR\" 2>/dev/null || true",
-        ).joinToString("\\n")
+        ).joinToString("\n")
     }
 
     fun buildProotCommand(
