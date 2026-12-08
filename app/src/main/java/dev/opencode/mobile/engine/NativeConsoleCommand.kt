@@ -221,6 +221,7 @@ object NativeConsoleCommand {
             "# Re-check the actual su process namespace immediately before the first mount.",
             "APP_NS=${d}(readlink /proc/${d}APP_PID/ns/mnt 2>/dev/null || true)",
             "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
+            "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
             "SHARED_MOUNTS=${d}(awk '{ for (i=7; i<=NF; i++) if (${d}i ~ /^shared:[0-9]+$/) found=1 } END { print found ? \"yes\" : \"no\" }' /proc/self/mountinfo 2>/dev/null || echo unknown)",
             "if [ -z \"${d}APP_NS\" ] || [ -z \"${d}SELF_NS\" ] || [ -z \"${d}ROOT_NS\" ] || [ \"${d}APP_NS\" = \"${d}SELF_NS\" ] || [ \"${d}ROOT_NS\" = \"${d}SELF_NS\" ] || [ \"${d}SHARED_MOUNTS\" != no ]; then",
             "  echo '[Chroot] Chroot refusing: mount namespace is not isolated from the OpenCode Web app'",
