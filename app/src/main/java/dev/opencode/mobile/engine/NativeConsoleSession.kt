@@ -99,25 +99,24 @@ class NativeConsoleSession private constructor(
         private const val MAX_OUTPUT_CHARS = 64 * 1024
 
         fun probeChrootCapabilities(timeoutSeconds: Long = 30): ChrootCapabilities {
-            val probePath = "/data/local/tmp/opencode-chroot-probe-${android.os.Process.myPid()}"
+            val probePath = "/data/local/tmp/opencode-mount-probe-${android.os.Process.myPid()}"
             val probe = NativeConsoleCommand.buildChrootProbeCommand(probePath)
-            val processResult = runCatching {
-                ProcessBuilder("su", "-c", probe).redirectErrorStream(true).start()
-            }
-            val process = processResult.getOrElse { error ->
-                return ChrootCapabilities(
-                    isRoot = false,
-                    hasUnshare = false,
-                    hasMount = false,
-                    hasChroot = false,
-                    diagnostic = "无法启动 su：${error.message ?: error.javaClass.simpleName}",
-                )
-            }
+            val process = runCatching {
+                ProcessBuilder("su", "-c", probe)
+                    .redirectErrorStream(true)
+                    .start()
+            }.getOrNull() ?: return ChrootCapabilities(
+                false, false, false, false,
+                diagnostic = "无法启动 su。请确认 Root 管理器已允许 OpenCode，并且 su 命令可用。",
+            )
 
             return try {
                 if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                     process.destroyForcibly()
-                    return ChrootCapabilities(false, false, false, false, diagnostic = "Root / mount namespace 检测超时")
+                    return ChrootCapabilities(
+                        false, false, false, false,
+                        diagnostic = "Root 检测超时。请检查 Root 管理器是否弹出授权窗口，并确认已允许 OpenCode。",
+                    )
                 }
                 val output = process.inputStream.bufferedReader().use { it.readText() }
                 NativeConsoleCommand.parseChrootCapabilities(process.exitValue(), output)
@@ -125,10 +124,11 @@ class NativeConsoleSession private constructor(
                 process.destroyForcibly()
                 ChrootCapabilities(
                     false, false, false, false,
-                    diagnostic = "Root 检测异常：${error.message ?: error.javaClass.simpleName}",
+                    diagnostic = "Root 检测失败：${error.message ?: error.javaClass.simpleName}",
                 )
             }
         }
+
         fun start(
             context: Context,
             mode: NativeConsoleMode,
@@ -176,13 +176,14 @@ class NativeConsoleSession private constructor(
                 NativeConsoleMode.CHROOT -> {
                     val capabilities = probeChrootCapabilities()
                     check(capabilities.available) {
-                        "Chroot 不可用：需要 Root 授权，并且系统必须提供 unshare、mount、chroot。"
+                        capabilities.statusMessage
                     }
                     ProcessBuilder(
                         NativeConsoleCommand.buildChrootCommand(
                             rootfs = rootfs.absolutePath,
                             workspace = workspace.absolutePath,
                             authDir = authDir.absolutePath,
+                            unshareCommand = capabilities.unshareCommand ?: "unshare",
                         ),
                     )
                 }
