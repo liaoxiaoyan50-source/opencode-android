@@ -322,12 +322,12 @@ class EngineService : Service() {
     }
 
     /** 启动编排: 快照就绪 → oc-auth 注入 → PROOT_TMP_DIR 就绪 → L1 选模式 → 守护循环 */
-    private suspend fun bootSequence() {
+    private suspend fun bootSequence(reason: EngineBootReason = EngineBootReason.APP_STARTUP) {
         // [P1-1 修复] 顶层异常收口。此前 allocatePort() 抛出的 IllegalStateException 会
         // 逃逸出 bootSequence → scope.launch → 被 SupervisorJob 默认处理器吞掉 →
         // state 永久停在 Starting, 不进 FAILED, 无诊断报告, 前台服务成为僵尸。
         try {
-            bootSequenceInner()
+            bootSequenceInner(reason)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t // 协作式取消不吞
             appendEngineNote("[${now()}] [FATAL] bootSequence 未预期异常: ${t.javaClass.simpleName}: ${t.message}")
@@ -335,13 +335,16 @@ class EngineService : Service() {
         }
     }
 
-    private suspend fun bootSequenceInner() {
+    private suspend fun bootSequenceInner(reason: EngineBootReason) {
         // Restore/clean any interrupted rootfs directory swap before CLI rollback or install checks.
         runCatching { installer.recoverInterruptedInstall() }
             .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
 
         // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
-        if (OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+        if (shouldRecoverPendingCliUpdate(reason) && OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+            // A previous in-process update may have left this reference in a surviving Service.
+            // Once the backup is consumed, clear it so onDestroy cannot try to roll it back again.
+            pendingUpdateBackup = null
             appendEngineNote("[${now()}] [update] 检测到未提交更新备份，已回滚旧 CLI")
         }
         // 步骤1: 快照就绪。判定含「是否需要升级」(P0-4 修复): 此前只判 installedVersion()==null,
@@ -969,7 +972,9 @@ class EngineService : Service() {
                 archive = null
 
                 EngineBus.updateState.value = OpenCodeUpdateState.Restarting
-                engineJob = scope.launch { bootSequence() }
+                // This is a controlled restart, not recovery after process death: preserve
+                // opencode.previous until the new server reports the requested version.
+                engineJob = scope.launch { bootSequence(EngineBootReason.CLI_UPDATE_RESTART) }
                 val restarted = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
                     state.first { it is EngineState.Ready || it is EngineState.Failed }
                 }
@@ -989,18 +994,37 @@ class EngineService : Service() {
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 engineJob?.cancel()
+                engineJob = null
                 killQuietly(engineProcess)
                 engineProcess = null
                 releaseWakeLock()
+                // Never leave a stale Ready state pointing at the process just terminated above.
+                state.value = EngineState.Stopped
+
                 var recovery = "未能自动恢复旧引擎"
-                if (backup != null && backup.exists()) {
-                    runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
-                        .onSuccess { pendingUpdateBackup = null; recovery = "已回滚到旧 CLI" }
-                        .onFailure { recovery = "CLI 回滚失败: ${it.message}" }
+                val updateBackup = backup
+                var oldBinaryAvailable = updateBackup == null // Download/install failed before replacement.
+                if (updateBackup != null) {
+                    if (updateBackup.exists()) {
+                        runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, updateBackup) }
+                            .onSuccess {
+                                pendingUpdateBackup = null
+                                oldBinaryAvailable = true
+                                recovery = "已回滚到旧 CLI"
+                            }
+                            .onFailure {
+                                // Leave the backup in place. The normal boot path below will retry
+                                // recoverPendingUpdate() before starting the old server.
+                                oldBinaryAvailable = updateBackup.exists()
+                                recovery = "CLI 回滚首次尝试失败，将通过启动恢复重试: ${it.message}"
+                            }
+                    } else {
+                        pendingUpdateBackup = null
+                        recovery = "CLI 回滚备份不存在"
+                    }
                 }
-                if (wasRunning && pendingUpdateBackup == null) {
-                    state.value = EngineState.Stopped
-                    engineJob = scope.launch { bootSequence() }
+                if (wasRunning && oldBinaryAvailable) {
+                    engineJob = scope.launch { bootSequence(EngineBootReason.APP_STARTUP) }
                     val restored = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
                         state.first { it is EngineState.Ready || it is EngineState.Failed }
                     }

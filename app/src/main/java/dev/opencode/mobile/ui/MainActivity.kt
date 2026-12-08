@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
     private lateinit var app: AppController
     private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
     private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var webFileChooserLauncher: ActivityResultLauncher<Intent>
+    private lateinit var webFileChooserChromeClient: WebFileChooserChromeClient
     private var storageSettingsOpened = false
     private var batterySettingsOpened = false
     private var engineStarted = false
@@ -75,6 +77,14 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
         storagePermissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { continuePermissionFlow() }
+        webFileChooserLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            webFileChooserChromeClient.onActivityResult(result.resultCode, result.data)
+        }
+        webFileChooserChromeClient = WebFileChooserChromeClient { intent ->
+            webFileChooserLauncher.launch(intent)
+        }
 
         // P3 §7.1 注入点①: startEngine 前设置 authJsonProvider(onCreate 早于下方 start 调用);
         // 回调返回 Keystore 解密的 auth.json 文本, 引擎层写 oc-auth(P1 §3.5 唯一写入者原则)
@@ -82,7 +92,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 
         app = AppController(applicationContext, appScope)
 
-        setContent { OpenCodeTheme { AppRoot(app) } }
+        setContent { OpenCodeTheme { AppRoot(app, webFileChooserChromeClient) } }
         // Apply immersive mode only after the first content view is installed and attached.
         window.decorView.post {
             if (hasWindowFocus() && !isFinishing && !isDestroyed) {
@@ -169,6 +179,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
     }
 
     override fun onDestroy() {
+        webFileChooserChromeClient.cancelPending()
         appScope.cancel() // 级联取消 client SSE/REST 协程; 引擎服务不受影响(独立生命周期)
         super.onDestroy()
     }
@@ -186,7 +197,7 @@ private sealed class Nav {
 }
 
 @Composable
-fun AppRoot(app: AppController) {
+internal fun AppRoot(app: AppController, webFileChooserChromeClient: WebFileChooserChromeClient) {
     val client by app.client.collectAsState()
     val engineState by EngineBus.state.collectAsState()
     val webViewScale by app.webViewScale.collectAsState()
@@ -207,6 +218,7 @@ fun AppRoot(app: AppController) {
                 engineState = engineState,
                 pageScale = webViewScale,
                 onOpenSettings = { nav = Nav.Settings },
+                webFileChooserChromeClient = webFileChooserChromeClient,
             )
             Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
         }

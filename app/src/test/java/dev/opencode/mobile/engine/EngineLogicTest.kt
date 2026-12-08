@@ -167,4 +167,13 @@ class EngineLogicTest {
         assertFalse(isBlockedByMinAppVersion("1.5.0", empty), "minAppVersion 空 → 不阻断")
         assertFalse(isBlockedByMinAppVersion("1.5.0", null), "无 manifest → 不阻断")
     }
+    @Test
+    fun `normal app startup recovers an abandoned CLI update`() {
+        assertTrue(shouldRecoverPendingCliUpdate(EngineBootReason.APP_STARTUP))
+    }
+
+    @Test
+    fun `controlled CLI update restart preserves backup for version health check`() {
+        assertFalse(shouldRecoverPendingCliUpdate(EngineBootReason.CLI_UPDATE_RESTART))
+    }
 }

@@ -5,7 +5,6 @@ import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -21,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +51,12 @@ internal fun OfficialWebScreen(
     engineState: EngineState,
     pageScale: Float,
     onOpenSettings: () -> Unit,
+    webFileChooserChromeClient: WebFileChooserChromeClient,
 ) {
+    DisposableEffect(webFileChooserChromeClient) {
+        onDispose { webFileChooserChromeClient.cancelPending() }
+    }
+
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
     BackHandler(enabled = activeWebView?.canGoBack() == true) {
@@ -151,7 +156,7 @@ internal fun OfficialWebScreen(
                                 settings.textZoom = 100
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                                webChromeClient = WebChromeClient()
+                                webChromeClient = webFileChooserChromeClient
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(
                                         view: WebView,
