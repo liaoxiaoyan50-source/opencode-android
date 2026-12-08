@@ -53,7 +53,7 @@ class ProotRuntimeSmokeTest {
             "-b", "/sys",
             "/system/bin/sh",
             "-c",
-            "printf '%s\\n' $marker",
+            "printf 'PROOT_UID='; id -u; printf 'PROOT_GID='; id -g; printf '%s\\n' $marker",
         )
 
         val process = ProcessBuilder(command).apply {
@@ -87,5 +87,7 @@ class ProotRuntimeSmokeTest {
         assertTrue("PRoot guest command timed out after 60s:\n$log", completed)
         assertEquals("PRoot failed to execute the guest shell:\n$log", 0, process.exitValue())
         assertTrue("External PRoot loader did not run the guest command:\n$log", log.contains(marker))
+        assertTrue("PRoot -0 must present guest UID 0; actual output:\\n$log", log.contains("PROOT_UID=0"))
+        assertTrue("PRoot -0 must present guest GID 0; actual output:\\n$log", log.contains("PROOT_GID=0"))
     }
 }
