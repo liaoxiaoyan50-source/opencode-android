@@ -14,7 +14,6 @@ import android.os.Environment
 import android.os.PowerManager
 import android.content.Intent
 import android.net.Uri
-import android.webkit.WebChromeClient
 import android.view.Window
 import android.view.WindowInsets as AndroidWindowInsets
 import android.view.WindowInsetsController
@@ -198,7 +197,7 @@ private sealed class Nav {
 }
 
 @Composable
-fun AppRoot(app: AppController, webFileChooserChromeClient: WebFileChooserChromeClient) {
+internal fun AppRoot(app: AppController, webFileChooserChromeClient: WebFileChooserChromeClient) {
     val client by app.client.collectAsState()
     val engineState by EngineBus.state.collectAsState()
     val webViewScale by app.webViewScale.collectAsState()
