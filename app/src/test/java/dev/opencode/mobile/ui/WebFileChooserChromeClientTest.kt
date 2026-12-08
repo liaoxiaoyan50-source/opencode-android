@@ -58,6 +58,23 @@ class WebFileChooserChromeClientTest {
     }
 
     @Test
+    fun multipleSelectedContentUrisAreReturnedInPickerOrder() {
+        val client = WebFileChooserChromeClient { }
+        val callback = RecordingCallback()
+        val first = Uri.parse("content://com.example.documents/document/first")
+        val second = Uri.parse("content://com.example.documents/document/second")
+        val clip = android.content.ClipData.newUri(null, "selected", first).apply {
+            addItem(android.content.ClipData.Item(second))
+        }
+
+        assertTrue(client.onShowFileChooser(null, callback, null))
+        client.onActivityResult(Activity.RESULT_OK, Intent().setClipData(clip))
+
+        assertEquals(1, callback.calls)
+        assertEquals(listOf(first, second), callback.value?.toList())
+    }
+
+    @Test
     fun aNewPickerRequestCancelsThePreviousPendingWebCallback() {
         val client = WebFileChooserChromeClient { }
         val previous = RecordingCallback()
