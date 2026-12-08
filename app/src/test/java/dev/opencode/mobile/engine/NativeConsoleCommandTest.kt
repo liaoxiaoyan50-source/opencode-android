@@ -221,7 +221,7 @@ class NativeConsoleCommandTest {
         )
         val script = command[2]
 
-        assertTrue(script.contains("mount /dev"))
+        assertTrue(script.contains("mount /dev \"$ROOTFS_VIEW/dev\""))
         assertTrue(script.contains("ROOTFS_VIEW/dev"))
         assertFalse(script.contains("for device in null zero random urandom tty"))
         assertFalse(script.contains("losetup"))
