@@ -80,8 +80,10 @@ class WebChrootCommandTest {
         assertTrue(script.contains("/proc/4242/ns/mnt"))
         assertTrue(script.contains("/proc/self/ns/mnt"))
         assertTrue(script.contains("/proc/1/ns/mnt"))
-        assertTrue(script.contains("CAP_SYS_ADMIN"))
-        assertTrue(script.contains("CAP_SYS_CHROOT"))
+        assertTrue(script.contains("CapEff:"))
+        assertTrue(script.contains("__OPENCODE_CAP_EFF__"))
+        assertTrue(script.contains("__OPENCODE_MOUNT__"))
+        assertTrue(script.contains("__OPENCODE_CHROOT__"))
         assertTrue(script.contains("mount -t tmpfs"))
         assertTrue(script.contains("__OPENCODE_MOUNT_NS__"))
     }
