@@ -81,13 +81,11 @@ class EngineLogicTest {
         try {
             assertEquals("/x", preparePtySocketDirectory(rootfs))
             assertTrue(java.io.File(rootfs, "x").isDirectory)
-            val socketPath = java.io.File(
-                java.io.File(rootfs, "x/opencode-pty-0"),
-                "0".repeat(32) + ".sock",
-            )
+            val productionRootfs = java.io.File("/data/user/0/dev.opencode.mobile/files/rootfs")
             assertTrue(
-                socketPath.absolutePath.toByteArray(Charsets.UTF_8).size + 1 <= 108,
-                "PTY socket path including NUL must fit sockaddr_un.sun_path",
+                ptySocketPathBytes(productionRootfs, uid = 0, guestBase = "/x") <=
+                    UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES,
+                "Production PTY socket path including NUL must fit sockaddr_un.sun_path",
             )
         } finally {
             rootfs.deleteRecursively()
