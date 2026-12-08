@@ -99,30 +99,44 @@ object NativeConsoleCommand {
             # unshare -m gave this process a private mount table. Make all mounts private
             # before creating guest mounts so nothing propagates back to Android.
             mount --make-rprivate /
-            mkdir -p "${'$'}ROOTFS/dev" "${'$'}ROOTFS/proc" "${'$'}ROOTFS/sys" \
-                "${'$'}ROOTFS/workspace" "${'$'}ROOTFS/root/.config/opencode"
+
+            # Android app data can be mounted noexec. Give only this private bind mount
+            # an exec flag; never remount the original /data filesystem.
+            mkdir -p /mnt
+            mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /mnt
+            mkdir -p /mnt/rootfs
+            mount --bind "${'$'}ROOTFS" /mnt/rootfs
+            mount -o remount,bind,exec /mnt/rootfs
+            ROOTFS_VIEW=/mnt/rootfs
+            mkdir -p "${'$'}ROOTFS_VIEW/dev" "${'$'}ROOTFS_VIEW/proc" "${'$'}ROOTFS_VIEW/sys" \
+                "${'$'}ROOTFS_VIEW/workspace" "${'$'}ROOTFS_VIEW/root/.config/opencode"
 
             # Build a minimal, private /dev instead of bind-mounting Android's whole /dev.
-            mount -t tmpfs -o mode=755,nosuid tmpfs "${'$'}ROOTFS/dev"
-            mkdir -p "${'$'}ROOTFS/dev/pts" "${'$'}ROOTFS/dev/shm"
+            mount -t tmpfs -o mode=755,nosuid tmpfs "${'$'}ROOTFS_VIEW/dev"
+            mkdir -p "${'$'}ROOTFS_VIEW/dev/pts" "${'$'}ROOTFS_VIEW/dev/shm"
             for device in null zero random urandom tty; do
                 if [ -e "/dev/${'$'}device" ]; then
-                    : > "${'$'}ROOTFS/dev/${'$'}device"
-                    mount --bind "/dev/${'$'}device" "${'$'}ROOTFS/dev/${'$'}device"
+                    : > "${'$'}ROOTFS_VIEW/dev/${'$'}device"
+                    mount --bind "/dev/${'$'}device" "${'$'}ROOTFS_VIEW/dev/${'$'}device"
                 fi
             done
-            mount -t devpts devpts "${'$'}ROOTFS/dev/pts" \
+            mount -t devpts devpts "${'$'}ROOTFS_VIEW/dev/pts" \
                 -o nosuid,noexec,mode=0620,ptmxmode=0666
-            ln -s pts/ptmx "${'$'}ROOTFS/dev/ptmx"
-            mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "${'$'}ROOTFS/dev/shm"
+            ln -s pts/ptmx "${'$'}ROOTFS_VIEW/dev/ptmx"
+            ln -s /proc/self/fd "${'$'}ROOTFS_VIEW/dev/fd"
+            ln -s fd/0 "${'$'}ROOTFS_VIEW/dev/stdin"
+            ln -s fd/1 "${'$'}ROOTFS_VIEW/dev/stdout"
+            ln -s fd/2 "${'$'}ROOTFS_VIEW/dev/stderr"
+            mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "${'$'}ROOTFS_VIEW/dev/shm"
 
-            mount -t proc -o nosuid,nodev,noexec proc "${'$'}ROOTFS/proc"
+            mount -t proc -o nosuid,nodev,noexec proc "${'$'}ROOTFS_VIEW/proc"
             # sysfs is useful but not required for a command shell on kernels that deny it.
-            mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "${'$'}ROOTFS/sys" 2>/dev/null || true
-            mount --bind "${'$'}WORKSPACE" "${'$'}ROOTFS/workspace"
-            mount --bind "${'$'}AUTH_DIR" "${'$'}ROOTFS/root/.config/opencode"
+            mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "${'$'}ROOTFS_VIEW/sys" 2>/dev/null || true
+            mount --bind "${'$'}WORKSPACE" "${'$'}ROOTFS_VIEW/workspace"
+            mount --bind "${'$'}AUTH_DIR" "${'$'}ROOTFS_VIEW/root/.config/opencode"
 
-            exec chroot "${'$'}ROOTFS" /usr/bin/env -i \
+            exec chroot "${'$'}ROOTFS_VIEW" /usr/bin/env -i \
+ \
                 HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
                 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color \
                 /usr/bin/script -qefc $scriptCommand /dev/null
