@@ -7,6 +7,40 @@ import kotlin.test.assertTrue
 
 class NativeConsoleCommandTest {
     @Test
+    fun `root probe parses tagged output even when su prints a banner first`() {
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(
+            0,
+            "Superuser granted\\n" +
+                "__OPENCODE_UID__=0\\n" +
+                "__OPENCODE_UNSHARE__=toybox\\n" +
+                "__OPENCODE_MOUNT__=/system/bin/mount\\n" +
+                "__OPENCODE_CHROOT__=/system/bin/chroot\\n" +
+                "__OPENCODE_MOUNT_NS__=ok\\n",
+        )
+
+        assertTrue(capabilities.isRoot)
+        assertTrue(capabilities.available)
+        assertEquals("toybox", capabilities.unshareCommand)
+    }
+
+    @Test
+    fun `root grant is reported separately from blocked mount namespace support`() {
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(
+            0,
+            "__OPENCODE_UID__=0\\n" +
+                "__OPENCODE_UNSHARE__=unshare\\n" +
+                "__OPENCODE_MOUNT__=/system/bin/mount\\n" +
+                "__OPENCODE_CHROOT__=/system/bin/chroot\\n" +
+                "__OPENCODE_MOUNT_NS__=blocked\\n",
+        )
+
+        assertTrue(capabilities.isRoot)
+        assertFalse(capabilities.available)
+        assertTrue(capabilities.statusMessage.contains("Root 已授权"))
+        assertTrue(capabilities.statusMessage.contains("mount namespace"))
+    }
+
+    @Test
     fun `root probe requires uid zero and all namespace tools`() {
         val ready = NativeConsoleCommand.parseChrootCapabilities(0, "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\nMOUNT_NS_OK\n")
         assertTrue(ready.available)
