@@ -172,7 +172,10 @@ class NativeConsoleSession private constructor(
             val authDir = File(appContext.filesDir, "oc-auth")
             check(workspace.isDirectory || workspace.mkdirs()) { "无法创建 workspace 目录" }
             check(authDir.isDirectory || authDir.mkdirs()) { "无法创建 OpenCode 配置目录" }
-            val sharedStorageRoot = resolveSharedStorageRoot(appContext)
+            val sharedStorageRoot = prepareSharedStorageMountPoint(
+                rootfs = rootfs,
+                sharedStorageRoot = resolveSharedStorageRoot(appContext),
+            )
 
             val processBuilder = when (mode) {
                 NativeConsoleMode.PROOT -> {

@@ -42,6 +42,37 @@ class EngineLogicTest {
     }
 
     @Test
+    fun `shared storage mount point is created only when access is granted`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs").toFile()
+        try {
+            assertNull(prepareSharedStorageMountPoint(rootfs, null))
+            assertFalse(java.io.File(rootfs, "sdcard").exists())
+
+            assertEquals(
+                "/storage/emulated/0",
+                prepareSharedStorageMountPoint(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `shared storage mount point rejects a conflicting non-directory`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs").toFile()
+        try {
+            java.io.File(rootfs, "sdcard").writeText("not a mount directory")
+            val error = runCatching {
+                prepareSharedStorageMountPoint(rootfs, "/storage/emulated/0")
+            }.exceptionOrNull()
+            assertTrue(error is IllegalStateException)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `shared storage requires all files access on Android 11 and newer`() {
         assertTrue(hasSharedStorageAccess(30, { true }, { false }, { false }))
         assertFalse(hasSharedStorageAccess(30, { false }, { true }, { true }))

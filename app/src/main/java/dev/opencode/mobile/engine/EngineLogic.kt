@@ -146,6 +146,20 @@ internal object SelfHeal {
 }
 
 
+/**
+ * Ensure that an Android shared-storage bind has a real directory target in the guest rootfs.
+ * PRoot does not need this on every version, but an explicit mount point makes the bind contract
+ * deterministic for both PRoot and Chroot. Never create or expose it without granted access.
+ */
+internal fun prepareSharedStorageMountPoint(rootfs: File, sharedStorageRoot: String?): String? {
+    if (sharedStorageRoot.isNullOrBlank()) return null
+    val mountPoint = File(rootfs, "sdcard")
+    check(mountPoint.isDirectory || (!mountPoint.exists() && mountPoint.mkdirs())) {
+        "无法创建 Ubuntu /sdcard 挂载点: ${mountPoint.absolutePath}"
+    }
+    return sharedStorageRoot
+}
+
 /** Shared storage access policy across Android releases. */
 internal fun hasSharedStorageAccess(
     apiLevel: Int,
