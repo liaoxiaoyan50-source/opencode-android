@@ -206,7 +206,7 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
             when {
                 !rootProbeFinished -> "正在检查 Root 授权与挂载命令…"
                 chrootCapabilities?.available == true -> "Root 已授权：可在 PRoot / Chroot 之间切换。"
-                else -> chrootCapabilities?.diagnostic ?: "Chroot 环境检测失败；PRoot 仍可使用。"
+                else -> chrootCapabilities?.statusMessage ?: "Chroot 环境检测失败；PRoot 仍可使用。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
