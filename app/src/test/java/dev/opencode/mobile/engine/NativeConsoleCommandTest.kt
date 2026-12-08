@@ -303,7 +303,7 @@ class NativeConsoleCommandTest {
 
         assertTrue(script.contains("APP_PID=4242"))
         assertTrue(script.contains("/proc/") && script.contains("/ns/mnt"))
-        assertTrue(script.contains("ROOT_NS"))
+        assertTrue(script.contains("ROOT_NS=" + "readlink /proc/1/ns/mnt"))
         assertTrue(script.contains("SHARED_MOUNTS"))
         assertTrue(namespaceGuard >= 0 && namespaceGuard < firstMount)
     }
