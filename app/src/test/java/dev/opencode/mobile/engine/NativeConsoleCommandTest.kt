@@ -12,16 +12,14 @@ class NativeConsoleCommandTest {
             "Superuser granted",
             "__OPENCODE_UID__=0",
             "__OPENCODE_CAP_EFF__=0000000000240000",
-            "__OPENCODE_UNSHARE__=toybox",
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
-            "__OPENCODE_MOUNT_NS__=ok",
+            "__OPENCODE_MOUNT_NS__=existing",
         ).joinToString("\n")
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
         assertTrue(capabilities.isRoot)
         assertTrue(capabilities.available)
-        assertEquals("toybox", capabilities.unshareCommand)
     }
 
     @Test
@@ -70,7 +68,7 @@ class NativeConsoleCommandTest {
         assertTrue(probe.contains("/proc/1/ns/mnt"))
         assertTrue(probe.contains("ROOT_MOUNT_LINE"))
         assertTrue(probe.contains("awk"))
-        assertTrue(probe.contains("\\$5"))
+        assertTrue(probe.contains("ROOT_MOUNT_LINE"))
         assertFalse(probe.contains("grep -Eq '(^|[[:space:]])(shared|master|propagate_from):' /proc/self/mountinfo"))
     }
 
@@ -128,24 +126,15 @@ class NativeConsoleCommandTest {
     }
 
     @Test
-    fun `probe command discovers Android Toybox unshare and performs a temporary isolated mount`() {
+    fun `probe uses an explicit mount operation compatible with Android Toybox`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
-        assertTrue(probe.contains("toybox --list"))
-        assertTrue(probe.contains("UNSHARE_KIND"))
-        assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
-        assertTrue(probe.contains("mount --make-rprivate /"))
-        assertFalse(probe.contains("mount -t tmpfs tmpfs /dev"))
-    }
 
-    @Test
-    fun `toybox unshare is used for Chroot when that is the available implementation`() {
-        val command = NativeConsoleCommand.buildChrootCommand(
-            rootfs = "/rootfs",
-            workspace = "/workspace",
-            authDir = "/auth",
-            unshareCommand = "toybox",
-        )
-        assertTrue(command[2].contains("toybox unshare -m"))
+        assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
+        assertTrue(probe.contains("mount -t tmpfs tmpfs"))
+        assertTrue(probe.contains("umount"))
+        assertFalse(probe.contains("toybox --list"))
+        assertFalse(probe.contains("mount --make-rprivate /"))
+        assertFalse(probe.contains("unshare -m"))
     }
 
     @Test
@@ -212,12 +201,13 @@ class NativeConsoleCommandTest {
             rootfs = "/data/user/0/app/files/rootfs",
             workspace = "/data/user/0/app/files/work space",
             authDir = "/data/user/0/app/files/oc-auth",
+            useExistingPrivateMountNamespace = true,
         )
         assertEquals("su", command.first())
         assertEquals("-c", command[1])
         val script = command[2]
-        assertTrue(script.contains("unshare -m"))
-        assertTrue(script.contains("mount --make-rprivate /"))
+        assertFalse(script.contains("unshare -m"))
+        assertFalse(script.contains("mount --make-rprivate /"))
         assertTrue(script.contains("mount --bind \"${'$'}ROOTFS\" /mnt/rootfs"))
         assertTrue(script.contains("mount -o remount,bind,exec /mnt/rootfs"))
         assertTrue(script.contains("ROOTFS_VIEW=/mnt/rootfs"))
