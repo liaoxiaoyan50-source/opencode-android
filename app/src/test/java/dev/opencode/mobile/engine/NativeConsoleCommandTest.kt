@@ -212,6 +212,25 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `chroot console bind mounts the whole dev directory without loop binding device nodes`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+        )
+        val script = command[2]
+
+        assertTrue(script.contains("mount /dev"))
+        assertTrue(script.contains("\\"/dev"))
+        assertTrue(script.contains("\\"$ROOTFS_VIEW/dev\\""))
+        assertFalse(script.contains("for device in null zero random urandom tty"))
+        assertFalse(script.contains(": > \\"$ROOTFS_VIEW/dev/"))
+        assertFalse(script.contains("mount --bind \\"/dev/"))
+        assertFalse(script.contains("losetup"))
+    }
+
+    @Test
     fun `chroot console is private and only remounts a private rootfs bind executable`() {
         val command = NativeConsoleCommand.buildChrootCommand(
             rootfs = "/data/user/0/app/files/rootfs",
