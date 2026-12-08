@@ -199,7 +199,9 @@ object NativeConsoleCommand {
         columns: Int = 80,
         useExistingPrivateMountNamespace: Boolean,
         sharedStorageRoot: String? = null,
+        appPid: Int = 1,
     ): List<String> {
+        require(appPid > 0) { "appPid must be a positive process id" }
         require(useExistingPrivateMountNamespace) {
             "Chroot requires a KernelSU-provided private mount namespace"
         }
@@ -214,6 +216,15 @@ object NativeConsoleCommand {
             "WORKSPACE=${d}2",
             "AUTH_DIR=${d}3",
             "STORAGE_ROOT=${d}4",
+            "APP_PID=$appPid",
+            "# Re-check the actual su process namespace immediately before the first mount.",
+            "APP_NS=${d}(readlink /proc/${d}APP_PID/ns/mnt 2>/dev/null || true)",
+            "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
+            "SHARED_MOUNTS=${d}(awk '{ for (i=7; i<=NF; i++) if (${d}i ~ /^shared:[0-9]+$/) found=1 } END { print found ? \"yes\" : \"no\" }' /proc/self/mountinfo 2>/dev/null || echo unknown)",
+            "if [ -z \"${d}APP_NS\" ] || [ -z \"${d}SELF_NS\" ] || [ \"${d}APP_NS\" = \"${d}SELF_NS\" ] || [ \"${d}SHARED_MOUNTS\" != no ]; then",
+            "  echo '[Chroot] Chroot refusing: mount namespace is not isolated from the OpenCode Web app'",
+            "  exit 125",
+            "fi",
             "# Keep exec permission local to this private mount namespace.",
             "mkdir -p /mnt",
             "mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /mnt",
