@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class WebChrootCommandTest {
     @Test
-    fun `web engine launches through su and a verified private mount namespace`"() {
+    fun webEngineLaunchesThroughSuAndPrivateMountNamespace() {
         val launch = WebChrootCommand.buildServerCommand(
             rootfs = "/data/user/0/dev.opencodemobile/files/rootfs",
             workspace = "/data/user/0/dev.opencodemobile/files/workspace",
@@ -43,14 +43,13 @@ class WebChrootCommandTest {
         assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
         assertTrue(script.contains("OPENCODE_PTY_SOCKET_DIR=\"\$PTY_SOCKET_DIR\""))
         assertTrue(script.indexOf("Chroot refusing") < script.indexOf("mount -t tmpfs"))
-        assertFalse(script.contains("unshare -m"), "当前设备通过 su 预先建立并验证私有 namespace")
+        assertFalse(script.contains("unshare -m"))
         assertFalse(script.contains("0123456789abcdef0123456789abcdef"))
-        assertTrue(launch.stdinPayload.startsWith("0123456789abcdef0123456789abcdef
-"))
+        assertTrue(launch.stdinPayload.startsWith("0123456789abcdef0123456789abcdef\n"))
     }
 
     @Test
-    fun `web chroot never exposes shared storage unless Android permission was granted`"() {
+    fun webChrootNeverExposesStorageWithoutAndroidPermission() {
         val launch = WebChrootCommand.buildServerCommand(
             rootfs = "/rootfs",
             workspace = "/workspace",
@@ -68,7 +67,7 @@ class WebChrootCommandTest {
     }
 
     @Test
-    fun `web chroot rejects invalid port and process identity`"() {
+    fun webChrootRejectsInvalidPortAndProcessIdentity() {
         kotlin.test.assertFailsWith<IllegalArgumentException> {
             WebChrootCommand.buildServerCommand(
                 rootfs = "/rootfs",
