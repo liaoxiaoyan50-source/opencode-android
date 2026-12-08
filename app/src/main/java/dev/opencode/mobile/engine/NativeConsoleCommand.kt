@@ -1,5 +1,7 @@
 package dev.opencode.mobile.engine
 
+import java.math.BigInteger
+
 /** Execution style for the native Ubuntu console. Independent from the background web engine. */
 enum class NativeConsoleMode { PROOT, CHROOT }
 
@@ -13,9 +15,12 @@ data class ChrootCapabilities(
     val unshareCommand: String? = null,
     val usesExistingPrivateMountNamespace: Boolean = false,
     val mountNamespaceError: String? = null,
+    val hasSysAdmin: Boolean = false,
+    val hasSysChroot: Boolean = false,
+    val effectiveCapabilitiesHex: String? = null,
 ) {
     val available: Boolean
-        get() = isRoot && hasMount && hasChroot &&
+        get() = isRoot && hasSysAdmin && hasSysChroot && hasMount && hasChroot &&
             (usesExistingPrivateMountNamespace || (hasUnshare && canCreateMountNamespace))
 
     val statusMessage: String
@@ -35,6 +40,14 @@ object NativeConsoleCommand {
         }
         val taggedUid = marker("__OPENCODE_UID__")
         val isRoot = (taggedUid ?: lines.firstOrNull()) == "0"
+        val effectiveCapabilitiesHex = marker("__OPENCODE_CAP_EFF__")
+            ?.removePrefix("0x")
+            ?.takeIf { it.matches(Regex("^[0-9a-fA-F]+$")) }
+        val capabilityMask = effectiveCapabilitiesHex?.let {
+            runCatching { BigInteger(it, 16) }.getOrNull()
+        }
+        val hasSysAdmin = capabilityMask?.testBit(CAP_SYS_ADMIN) == true
+        val hasSysChroot = capabilityMask?.testBit(CAP_SYS_CHROOT) == true
         val unshareCommand = marker("__OPENCODE_UNSHARE__")?.takeIf(String::isNotBlank)?.let { value -> if (value == "toybox" || value.endsWith("/toybox")) "toybox" else "unshare" }
         val hasUnshare = unshareCommand != null || lines.drop(1).any { it == "unshare" || it.endsWith("/unshare") }
         val hasMount = marker("__OPENCODE_MOUNT__")?.isNotBlank() == true || lines.drop(1).any { it == "mount" || it.endsWith("/mount") }
@@ -44,15 +57,17 @@ object NativeConsoleCommand {
         val canCreateMountNamespace = namespaceMarker == "ok" || namespaceMarker == "created" ||
             lines.any { it == "MOUNT_NS_OK" }
         val mountNamespaceError = marker("__OPENCODE_MOUNT_NS_ERROR__")?.takeIf(String::isNotBlank)
+        val capabilitySummary = effectiveCapabilitiesHex?.let { "CapEff=0x$it" } ?: "CapEff 不可读取"
         val diagnostic = when {
             exitCode != 0 -> "Root 探测命令退出，代码 $exitCode：$output"
             !isRoot -> "未能通过 su 获得 UID 0；请检查 Root 管理器中的 OpenCode 授权记录。"
+            capabilityMask == null -> "Root 已授权，但无法读取 su 进程的 effective capabilities（/proc/self/status: CapEff）。为避免不安全挂载，暂不启用 Chroot。"
+            !hasSysAdmin -> "Root 已授权，但 KernelSU 的 OpenCode Root App Profile 没有授予 CAP_SYS_ADMIN（$capabilitySummary）。CAP_SYS_ADMIN 是 mount/unshare 必需权限；请在该 Profile 的 Capabilities 中启用它。无需再次修改“挂载命名空间”。"
+            !hasSysChroot -> "Root 已授权，但 KernelSU 的 OpenCode Root App Profile 没有授予 CAP_SYS_CHROOT（$capabilitySummary）。CAP_SYS_CHROOT 是执行 chroot 必需权限；请在该 Profile 的 Capabilities 中启用它。"
             !hasMount -> "Root 已授权，但系统找不到 mount 命令。"
             !hasChroot -> "Root 已授权，但系统找不到 chroot 命令。"
-            !usesExistingPrivateMountNamespace && !hasUnshare && !canCreateMountNamespace ->
-                "Root 已授权，但未检测到可用的私有 mount namespace。请在 KernelSU-Next → 超级用户 → OpenCode → App Profile 中将“挂载命名空间”设为“独立”，然后完全退出并重启 OpenCode。"
             !usesExistingPrivateMountNamespace && !canCreateMountNamespace ->
-                "Root 已授权，但当前 su 进程没有可用的私有 mount namespace。请在 KernelSU-Next → 超级用户 → OpenCode → App Profile 中将“挂载命名空间”设为“独立”，然后完全退出并重启 OpenCode。"
+                "Root 已授权，CAP_SYS_ADMIN/CAP_SYS_CHROOT 已具备，但当前 su 进程仍无法取得可挂载的私有 mount namespace。检查内核的 KernelSU namespace 支持和 SELinux 拒绝记录。"
             else -> null
         }
         val detailedDiagnostic = if (diagnostic != null && mountNamespaceError != null) {
@@ -68,8 +83,14 @@ object NativeConsoleCommand {
             unshareCommand = unshareCommand,
             usesExistingPrivateMountNamespace = usesExistingPrivateMountNamespace,
             mountNamespaceError = mountNamespaceError,
+            hasSysAdmin = hasSysAdmin,
+            hasSysChroot = hasSysChroot,
+            effectiveCapabilitiesHex = effectiveCapabilitiesHex,
         )
     }
+
+    private const val CAP_SYS_CHROOT = 18
+    private const val CAP_SYS_ADMIN = 21
 
     internal fun buildChrootProbeCommand(probePath: String): String {
         val d = "\$"
@@ -83,35 +104,39 @@ object NativeConsoleCommand {
             "if command -v unshare >/dev/null 2>&1; then UNSHARE_KIND=unshare; elif command -v toybox >/dev/null 2>&1 && toybox --list 2>/dev/null | grep -qx unshare; then UNSHARE_KIND=toybox; fi",
             "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
             "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
+            "CAP_EFF=${d}(awk '/^CapEff:/ { print ${d}2; exit }' /proc/self/status 2>/dev/null || true)",
             "echo __OPENCODE_UID__=${d}(id -u)",
+            "echo __OPENCODE_CAP_EFF__=${d}CAP_EFF",
             "echo __OPENCODE_UNSHARE__=${d}UNSHARE_KIND",
             "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
             "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
             "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
             "ROOT_NS=${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
             "SELF_NS=${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
-            "ROOT_MOUNT_LINE=${d}(grep -m 1 ' / / ' /proc/self/mountinfo 2>/dev/null || true)",
-            "ROOT_PRIVATE=no",
-            "if [ -n \"${d}ROOT_MOUNT_LINE\" ]; then ROOT_PRIVATE=yes; case \" ${d}ROOT_MOUNT_LINE \" in *\" shared:\"*|*\" master:\"*|*\" propagate_from:\"*) ROOT_PRIVATE=no ;; esac; fi",
+            "ROOT_PROPAGATION=private",
+            "if grep -Eq '(^|[[:space:]])(shared|master|propagate_from):' /proc/self/mountinfo 2>/dev/null; then ROOT_PROPAGATION=shared; fi",
             "MOUNT_NS=blocked",
-            "MOUNT_ERROR=",
-            "if [ -n \"${d}SELF_NS\" ] && [ -n \"${d}ROOT_NS\" ] && [ \"${d}SELF_NS\" != \"${d}ROOT_NS\" ] && [ \"${d}ROOT_PRIVATE\" = yes ]; then",
-            "  if MOUNT_ERROR=${d}(mount -t tmpfs tmpfs \"${d}PROBE_DIR\" 2>&1); then",
-            "    if MOUNT_ERROR=${d}(umount \"${d}PROBE_DIR\" 2>&1); then MOUNT_NS=existing; else umount \"${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
+            "DIRECT_MOUNT_ERROR=",
+            "UNSHARE_ERROR=",
+            "if [ -n \"${d}SELF_NS\" ] && [ -n \"${d}ROOT_NS\" ] && [ \"${d}SELF_NS\" != \"${d}ROOT_NS\" ] && [ \"${d}ROOT_PROPAGATION\" = private ]; then",
+            "  if DIRECT_MOUNT_ERROR=${d}(mount -t tmpfs tmpfs \"${d}PROBE_DIR\" 2>&1); then",
+            "    if umount \"${d}PROBE_DIR\" 2>/dev/null; then MOUNT_NS=existing; else umount \"${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
             "  fi",
             "fi",
             "if [ \"${d}MOUNT_NS\" = blocked ]; then",
             "  if [ \"${d}UNSHARE_KIND\" = toybox ]; then",
-            "    MOUNT_ERROR=${d}(toybox unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
+            "    UNSHARE_ERROR=${d}(toybox unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
             "  elif [ \"${d}UNSHARE_KIND\" = unshare ]; then",
-            "    MOUNT_ERROR=${d}(unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
+            "    UNSHARE_ERROR=${d}(unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
             "  else",
-            "    MOUNT_ERROR=\"unshare command unavailable\"",
+            "    UNSHARE_ERROR=\"unshare command unavailable\"",
             "  fi",
             "fi",
+            "MOUNT_NS_ERROR=${d}DIRECT_MOUNT_ERROR",
+            "if [ -n \"${d}UNSHARE_ERROR\" ]; then MOUNT_NS_ERROR=\"${d}MOUNT_NS_ERROR; ${d}UNSHARE_ERROR\"; fi",
             "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
-            "MOUNT_ERROR=${d}(printf '%s' \"${d}MOUNT_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
-            "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_ERROR",
+            "MOUNT_NS_ERROR=${d}(printf '%s' \"${d}MOUNT_NS_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
+            "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_NS_ERROR",
             "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
         ).joinToString("\n")
