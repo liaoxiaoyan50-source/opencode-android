@@ -11,6 +11,7 @@ class NativeConsoleCommandTest {
         val output = listOf(
             "Superuser granted",
             "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
             "__OPENCODE_UNSHARE__=toybox",
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
@@ -27,6 +28,7 @@ class NativeConsoleCommandTest {
     fun `root grant is reported separately from blocked mount namespace support`() {
         val output = listOf(
             "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
             "__OPENCODE_UNSHARE__=unshare",
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
@@ -47,6 +49,7 @@ class NativeConsoleCommandTest {
     fun `existing KernelSU private mount namespace enables Chroot without unshare`() {
         val output = listOf(
             "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
             "__OPENCODE_UNSHARE__=",
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
