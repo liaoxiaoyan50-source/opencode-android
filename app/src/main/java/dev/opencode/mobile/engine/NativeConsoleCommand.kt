@@ -49,24 +49,31 @@ object NativeConsoleCommand {
 
     internal fun buildChrootProbeCommand(probePath: String): String {
         val quotedPath = shellQuote(probePath)
-        val d = "${'$'}"
+        val dollar = "${'$'}"
+        val namespaceProbe = "mount --make-rprivate / && mkdir -p \\\"${'$'}1\\\" && mount -t tmpfs tmpfs \\\"${'$'}1\\\" && umount \\\"${'$'}1\\\" && rmdir \\\"${'$'}1\\\""
+        val quotedNamespaceProbe = shellQuote(namespaceProbe)
         return listOf(
             "PROBE_DIR=$quotedPath",
-            "UNSHARE_PATH=${d}(command -v unshare 2>/dev/null || true)",
-            "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
-            "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
-            "echo __OPENCODE_UID__=${d}(id -u)",
-            "echo __OPENCODE_UNSHARE__=${d}UNSHARE_PATH",
-            "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
-            "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
-            "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
-            "if [ -n \"${d}UNSHARE_PATH\" ] && \"${d}UNSHARE_PATH\" -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs \"${d}1\" && umount \"${d}1\"' sh \"${d}PROBE_DIR\" >/dev/null 2>&1; then",
-            "  echo __OPENCODE_MOUNT_NS__=ok",
+            "UNSHARE_KIND=",
+            "if command -v unshare >/dev/null 2>&1; then UNSHARE_KIND=unshare; elif command -v toybox >/dev/null 2>&1 && toybox --list 2>/dev/null | grep -qx unshare; then UNSHARE_KIND=toybox; fi",
+            "MOUNT_PATH=${dollar}(command -v mount 2>/dev/null || true)",
+            "CHROOT_PATH=${dollar}(command -v chroot 2>/dev/null || true)",
+            "echo __OPENCODE_UID__=${dollar}(id -u)",
+            "echo __OPENCODE_UNSHARE__=${dollar}UNSHARE_KIND",
+            "echo __OPENCODE_MOUNT__=${dollar}MOUNT_PATH",
+            "echo __OPENCODE_CHROOT__=${dollar}CHROOT_PATH",
+            "mkdir -p \\\"${dollar}PROBE_DIR\\\" 2>/dev/null || true",
+            "if [ \\\"${dollar}UNSHARE_KIND\\\" = toybox ]; then",
+            "  toybox unshare -m /system/bin/sh -c $quotedNamespaceProbe sh \\\"${dollar}PROBE_DIR\\\" >/dev/null 2>&1 && MOUNT_NS=ok || MOUNT_NS=blocked",
+            "elif [ \\\"${dollar}UNSHARE_KIND\\\" = unshare ]; then",
+            "  unshare -m /system/bin/sh -c $quotedNamespaceProbe sh \\\"${dollar}PROBE_DIR\\\" >/dev/null 2>&1 && MOUNT_NS=ok || MOUNT_NS=blocked",
             "else",
-            "  echo __OPENCODE_MOUNT_NS__=blocked",
+            "  MOUNT_NS=blocked",
             "fi",
-            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
-        ).joinToString("\n")
+            "echo __OPENCODE_MOUNT_NS__=${dollar}MOUNT_NS",
+            "rmdir \\\"${dollar}PROBE_DIR\\\" 2>/dev/null || true",
+            "exit 0",
+        ).joinToString(\"\\n\")
     }
     fun buildProotCommand(
         nativeDir: String,
