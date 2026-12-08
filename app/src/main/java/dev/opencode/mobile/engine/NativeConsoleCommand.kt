@@ -135,8 +135,26 @@ object NativeConsoleCommand {
             mount --bind "${'$'}WORKSPACE" "${'$'}ROOTFS_VIEW/workspace"
             mount --bind "${'$'}AUTH_DIR" "${'$'}ROOTFS_VIEW/root/.config/opencode"
 
-            exec chroot "${'$'}ROOTFS_VIEW" /usr/bin/env -i \
- \
+            exec chroot "${'                HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+                PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color \
+                /usr/bin/script -qefc $scriptCommand /dev/null
+        """.trimIndent()
+        val namespaceCommand = listOf(
+            "unshare", "-m", "/system/bin/sh", "-c",
+            shellQuote(isolatedMountScript),
+            "opencode-chroot-console",
+            shellQuote(rootfs),
+            shellQuote(workspace),
+            shellQuote(authDir),
+        ).joinToString(" ")
+        return listOf("su", "-c", namespaceCommand)
+    }
+
+    /** POSIX single-quote escaping: safe for paths containing spaces, quotes or shell syntax. */
+    internal fun shellQuote(value: String): String =
+        "'" + value.replace("'", "'\"'\"'") + "'"
+}
+}ROOTFS_VIEW" /usr/bin/env -i \
                 HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
                 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color \
                 /usr/bin/script -qefc $scriptCommand /dev/null
