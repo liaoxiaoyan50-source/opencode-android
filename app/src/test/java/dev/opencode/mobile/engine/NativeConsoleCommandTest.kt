@@ -33,6 +33,7 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=blocked",
+            "__OPENCODE_MOUNT_NS_ERROR__=unshare: Operation not permitted",
         ).joinToString("\n")
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
@@ -40,8 +41,7 @@ class NativeConsoleCommandTest {
         assertFalse(capabilities.available)
         assertTrue(capabilities.statusMessage.contains("Root 已授权"))
         assertTrue(capabilities.statusMessage.contains("mount namespace"))
-        assertTrue(capabilities.statusMessage.contains("App Profile"))
-        assertTrue(capabilities.statusMessage.contains("独立"))
+        assertTrue(capabilities.statusMessage.contains("Operation not permitted"))
     }
 
 
