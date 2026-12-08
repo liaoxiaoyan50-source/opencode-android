@@ -114,7 +114,7 @@ EXCLUDE_TAR=( "./workspace" "./root/.local/share/opencode" )
 PKGS=(
   git curl ca-certificates locales
   ripgrep fd-find jq unzip zip less procps
-  openssh-client tmux
+  openssh-client tmux util-linux
 )
 
 # 体积硬门禁（P1 D3）。口径定义：160MB ≡ 160 MiB ≡ 167772160 字节；
