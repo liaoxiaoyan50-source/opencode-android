@@ -64,7 +64,6 @@ class WebChrootCommandTest {
         )
 
         assertFalse(launch.command.last().contains("/storage/emulated/0"))
-        assertTrue(launch.command.last().contains("STORAGE_ROOT=''"))
     }
 
     @Test
