@@ -686,11 +686,18 @@ class EngineService : Service() {
         // unavailable inside the app sandbox, so do not let opencode-pty put its Unix socket there.
         val ptyStateDir = File(rootfs, "root/.local/state/opencode")
         val ptyTempDir = File(rootfs, "root/.local/tmp")
+        // PRoot prefixes guest paths with the app-private rootfs path. Keep the Unix socket
+        // path short enough for Linux sockaddr_un.sun_path (108 bytes), otherwise the helper
+        // can exit before creating its service.json registration file.
+        val ptySocketDir = File(rootfs, "tmp/ocp")
         check(ptyStateDir.isDirectory || ptyStateDir.mkdirs()) {
             "无法创建 OpenCode PTY 状态目录: ${ptyStateDir.absolutePath}"
         }
         check(ptyTempDir.isDirectory || ptyTempDir.mkdirs()) {
             "无法创建 OpenCode 临时目录: ${ptyTempDir.absolutePath}"
+        }
+        check(ptySocketDir.isDirectory || ptySocketDir.mkdirs()) {
+            "无法创建 OpenCode PTY socket 目录: ${ptySocketDir.absolutePath}"
         }
 
         // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
@@ -701,7 +708,7 @@ class EngineService : Service() {
             "XDG_DATA_HOME=/root/.local/share",          // P1 §3.6: 会话库目录锚点
             "XDG_STATE_HOME=/root/.local/state",
             "TMPDIR=/root/.local/tmp",
-            "OPENCODE_PTY_SOCKET_DIR=/root/.local/state/opencode/pty-sockets",
+            "OPENCODE_PTY_SOCKET_DIR=/tmp/ocp",
             "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
             "HTTPS_PROXY=${Settings.proxy(this)}",
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
