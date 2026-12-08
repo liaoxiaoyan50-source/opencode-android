@@ -66,7 +66,7 @@ object NativeConsoleCommand {
             "  echo __OPENCODE_MOUNT_NS__=blocked",
             "fi",
             "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
-        ).joinToString("\\n")
+        ).joinToString("\n")
     }
     fun buildProotCommand(
         nativeDir: String,
