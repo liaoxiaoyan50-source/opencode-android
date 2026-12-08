@@ -68,7 +68,7 @@ class WebFileChooserChromeClientTest {
         }
 
         assertTrue(client.onShowFileChooser(null, callback, null))
-        client.onActivityResult(Activity.RESULT_OK, Intent().setClipData(clip))
+        client.onActivityResult(Activity.RESULT_OK, Intent().apply { clipData = clip })
 
         assertEquals(1, callback.calls)
         assertEquals(listOf(first, second), callback.value?.toList())
