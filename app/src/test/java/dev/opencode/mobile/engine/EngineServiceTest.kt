@@ -41,7 +41,8 @@ class EngineServiceTest {
         // OpenCode persistent PTY must not rely on Android's possibly read-only /tmp.
         assertTrue(cmd.contains("XDG_STATE_HOME=/root/.local/state"))
         assertTrue(cmd.contains("TMPDIR=/root/.local/tmp"))
-        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/root/.local/state/opencode/pty-sockets"))
+        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/tmp/ocp"))
+        assertTrue(java.io.File(RuntimeEnvironment.getApplication().filesDir, "rootfs/tmp/ocp").isDirectory)
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")
         assertTrue(cmd.none { it.endsWith(":/sdcard") }, "未经授权不得暴露 /sdcard")
