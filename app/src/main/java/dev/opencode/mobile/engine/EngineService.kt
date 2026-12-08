@@ -1002,10 +1002,11 @@ class EngineService : Service() {
                 state.value = EngineState.Stopped
 
                 var recovery = "未能自动恢复旧引擎"
-                var oldBinaryAvailable = backup == null // Download/install failed before replacement.
-                if (backup != null) {
-                    if (backup.exists()) {
-                        runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
+                val updateBackup = backup
+                var oldBinaryAvailable = updateBackup == null // Download/install failed before replacement.
+                if (updateBackup != null) {
+                    if (updateBackup.exists()) {
+                        runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, updateBackup) }
                             .onSuccess {
                                 pendingUpdateBackup = null
                                 oldBinaryAvailable = true
@@ -1014,7 +1015,7 @@ class EngineService : Service() {
                             .onFailure {
                                 // Leave the backup in place. The normal boot path below will retry
                                 // recoverPendingUpdate() before starting the old server.
-                                oldBinaryAvailable = backup.exists()
+                                oldBinaryAvailable = updateBackup.exists()
                                 recovery = "CLI 回滚首次尝试失败，将通过启动恢复重试: ${it.message}"
                             }
                     } else {
