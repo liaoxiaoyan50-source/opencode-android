@@ -38,6 +38,8 @@ class NativeConsoleCommandTest {
         assertFalse(capabilities.available)
         assertTrue(capabilities.statusMessage.contains("Root 已授权"))
         assertTrue(capabilities.statusMessage.contains("mount namespace"))
+        assertTrue(capabilities.statusMessage.contains("App Profile"))
+        assertTrue(capabilities.statusMessage.contains("独立"))
     }
 
 
@@ -88,6 +90,20 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `existing KernelSU private mount namespace runs Chroot without nested unshare`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+        )
+
+        assertFalse(command[2].contains("unshare -m"))
+        assertTrue(command[2].contains("/system/bin/sh -c"))
+        assertTrue(command[2].contains("mount --make-rprivate /"))
+    }
+
+    @Test
     fun `root probe requires uid zero and reports missing superuser access`() {
         val output = listOf(
             "__OPENCODE_UID__=2000",
@@ -112,6 +128,7 @@ class NativeConsoleCommandTest {
             execMode = ExecMode.DIRECT,
         )
         assertTrue(command.first().endsWith("/libproot.so"))
+        assertTrue(command.contains("-0"), "PRoot console must retain fake-root identity mapping")
         assertTrue(command.containsAll(listOf("-r", "/data/user/0/dev.opencode.mobile/files/rootfs")))
         assertTrue(command.any { it.contains(":/workspace") })
         assertTrue(command.any { it.contains(":/root/.config/opencode") })
