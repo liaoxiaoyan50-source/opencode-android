@@ -73,7 +73,7 @@ class NativeConsoleCommandTest {
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
         assertFalse(capabilities.isRoot)
         assertFalse(capabilities.available)
-        assertTrue(capabilities.statusMessage.contains("su 未返回 UID 0"))
+        assertTrue(capabilities.statusMessage.contains("未能通过 su 获得 UID 0"))
     }
 
     @Test
