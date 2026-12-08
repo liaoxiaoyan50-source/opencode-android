@@ -61,6 +61,22 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `Chroot is not enabled by an unshare probe unless KernelSU namespace exists`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=ok",
+        ).joinToString("\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertFalse(capabilities.usesExistingPrivateMountNamespace)
+        assertFalse(capabilities.available)
+    }
+
+    @Test
     fun `root probe checks only the root mount propagation record`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
 
@@ -68,7 +84,7 @@ class NativeConsoleCommandTest {
         assertTrue(probe.contains("/proc/1/ns/mnt"))
         assertTrue(probe.contains("ROOT_MOUNT_LINE"))
         assertTrue(probe.contains("awk"))
-        assertTrue(probe.contains("ROOT_MOUNT_LINE"))
+        assertTrue(probe.contains("awk '$5=="))
         assertFalse(probe.contains("grep -Eq '(^|[[:space:]])(shared|master|propagate_from):' /proc/self/mountinfo"))
     }
 
