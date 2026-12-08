@@ -72,7 +72,13 @@ class NativeConsoleSession private constructor(
 
     fun close() {
         if (process.isAlive) {
-            process.destroy()
+            runCatching {
+                process.outputStream.write(4)
+                process.outputStream.flush()
+            }
+            if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                process.destroy()
+            }
             if (!runCatching { process.waitFor(800, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
                 process.destroyForcibly()
             }
@@ -93,7 +99,13 @@ class NativeConsoleSession private constructor(
         private const val MAX_OUTPUT_CHARS = 64 * 1024
 
         fun probeChrootCapabilities(timeoutSeconds: Long = 12): ChrootCapabilities {
-            val probe = "id -u; command -v unshare; command -v mount; command -v chroot"
+            val probe = """
+                id -u
+                command -v unshare
+                command -v mount
+                command -v chroot
+                unshare -m true >/dev/null 2>&1 && echo MOUNT_NS_OK
+            """.trimIndent()
             val process = runCatching {
                 ProcessBuilder("su", "-c", probe)
                     .redirectErrorStream(true)
@@ -128,7 +140,10 @@ class NativeConsoleSession private constructor(
                 "Ubuntu rootfs 缺少 /usr/bin/script（util-linux），无法创建交互式伪终端。"
             }
 
-            val workspace = File(appContext.getExternalFilesDir(null), "workspace")
+            val externalFiles = requireNotNull(appContext.getExternalFilesDir(null)) {
+                "Android 外部私有目录当前不可用"
+            }
+            val workspace = File(externalFiles, "workspace")
             val authDir = File(appContext.filesDir, "oc-auth")
             check(workspace.isDirectory || workspace.mkdirs()) { "无法创建 workspace 目录" }
             check(authDir.isDirectory || authDir.mkdirs()) { "无法创建 OpenCode 配置目录" }
