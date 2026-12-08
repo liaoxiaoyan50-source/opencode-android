@@ -21,6 +21,14 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `chroot probe tests mount namespace on a temporary directory, not Android dev`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
+        assertTrue(probe.contains("unshare -m"))
+        assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
+        assertFalse(probe.contains("mount -t tmpfs tmpfs /dev"))
+    }
+
+    @Test
     fun `proot console starts an interactive shell through a guest pseudo terminal`() {
         val command = NativeConsoleCommand.buildProotCommand(
             nativeDir = "/data/app/lib/arm64",
