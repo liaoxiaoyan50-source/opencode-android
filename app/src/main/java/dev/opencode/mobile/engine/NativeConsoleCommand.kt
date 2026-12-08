@@ -48,30 +48,30 @@ object NativeConsoleCommand {
     }
 
     internal fun buildChrootProbeCommand(probePath: String): String {
-        val quotedPath = shellQuote(probePath)
-        val quotedNamespaceProbe = shellQuote(
-            "mount --make-rprivate / && mkdir -p \"\${d}1\" && mount -t tmpfs tmpfs \"\${d}1\" && umount \"\${d}1\" && rmdir \"\${d}1\""
-        )
         val d = "\$"
+        val quotedPath = shellQuote(probePath)
+        val namespaceProbe = shellQuote(
+            "mount --make-rprivate / && mkdir -p \"${d}1\" && mount -t tmpfs tmpfs \"${d}1\" && umount \"${d}1\" && rmdir \"${d}1\""
+        )
         return listOf(
             "PROBE_DIR=$quotedPath",
             "UNSHARE_KIND=" ,
             "if command -v unshare >/dev/null 2>&1; then UNSHARE_KIND=unshare; elif command -v toybox >/dev/null 2>&1 && toybox --list 2>/dev/null | grep -qx unshare; then UNSHARE_KIND=toybox; fi",
-            "MOUNT_PATH=\${d}(command -v mount 2>/dev/null || true)",
-            "CHROOT_PATH=\${d}(command -v chroot 2>/dev/null || true)",
-            "echo __OPENCODE_UID__=\${d}(id -u)",
-            "echo __OPENCODE_UNSHARE__=\${d}UNSHARE_KIND",
-            "echo __OPENCODE_MOUNT__=\${d}MOUNT_PATH",
-            "echo __OPENCODE_CHROOT__=\${d}CHROOT_PATH",
-            "mkdir -p \"\${d}PROBE_DIR\" 2>/dev/null || true",
+            "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
+            "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
+            "echo __OPENCODE_UID__=${d}(id -u)",
+            "echo __OPENCODE_UNSHARE__=${d}UNSHARE_KIND",
+            "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
+            "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
+            "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
             "MOUNT_NS=blocked",
-            "if [ \"\${d}UNSHARE_KIND\" = toybox ]; then",
-            "  toybox unshare -m /system/bin/sh -c $quotedNamespaceProbe sh \"\${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
-            "elif [ \"\${d}UNSHARE_KIND\" = unshare ]; then",
-            "  unshare -m /system/bin/sh -c $quotedNamespaceProbe sh \"\${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
+            "if [ \"${d}UNSHARE_KIND\" = toybox ]; then",
+            "  toybox unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
+            "elif [ \"${d}UNSHARE_KIND\" = unshare ]; then",
+            "  unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
             "fi",
-            "echo __OPENCODE_MOUNT_NS__=\${d}MOUNT_NS",
-            "rmdir \"\${d}PROBE_DIR\" 2>/dev/null || true",
+            "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
+            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
         ).joinToString("\n")
     }
