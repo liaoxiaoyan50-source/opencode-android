@@ -174,7 +174,7 @@ internal object WebChrootCommand {
             "mount \"${d}WORKSPACE\" \"${d}ROOTFS_VIEW/workspace\"",
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "if [ -n \"${d}STORAGE_ROOT\" ] && [ -d \"${d}STORAGE_ROOT\" ]; then",
-            "  APP_STORAGE_SOURCE=\"/proc/${d}APP_PID${d}STORAGE_ROOT\"",
+            "  APP_STORAGE_SOURCE=\"/proc/${d}APP_PID/root${d}STORAGE_ROOT\"",
             "  if [ -d \"${d}APP_STORAGE_SOURCE\" ]; then",
             "    if mount \"${d}APP_STORAGE_SOURCE\" \"${d}ROOTFS_VIEW/sdcard\"; then echo '[Chroot] /sdcard mounted from Android App storage view'; else echo '[Chroot] ERROR: /sdcard bind from App view failed' >&2; exit 126; fi",
             "  else echo '[Chroot] ERROR: Android App storage view is not reachable' >&2; exit 126; fi",
