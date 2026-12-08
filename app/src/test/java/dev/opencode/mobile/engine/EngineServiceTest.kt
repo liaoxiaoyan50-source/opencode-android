@@ -38,7 +38,7 @@ class EngineServiceTest {
         assertTrue(cmd.contains("--hostname"), "缺 --hostname")
         assertTrue(cmd.contains("127.0.0.1"), "缺回环地址(安全红线)")
         assertTrue(cmd.contains("49375"), "缺端口")
-        // Keep the guest Unix socket under a short, pre-created /tmp path for PRoot.
+        // Keep the guest Unix socket under a short, pre-created rootfs path for PRoot.
         assertTrue(cmd.contains("XDG_STATE_HOME=/root/.local/state"))
         assertTrue(cmd.contains("TMPDIR=/root/.local/tmp"))
         assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/x"), "PTY socket base must stay short inside the PRoot rootfs")
