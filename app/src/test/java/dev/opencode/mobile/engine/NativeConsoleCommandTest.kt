@@ -78,7 +78,7 @@ class NativeConsoleCommandTest {
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=blocked",
             "__OPENCODE_MOUNT_NS_ERROR__=unshare: Operation not permitted",
-        ).joinToString("\\n")
+        ).joinToString("\n")
 
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
@@ -95,7 +95,7 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=existing",
-        ).joinToString("\\n")
+        ).joinToString("\n")
 
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
