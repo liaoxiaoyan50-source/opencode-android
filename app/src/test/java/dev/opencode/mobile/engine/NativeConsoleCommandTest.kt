@@ -88,6 +88,25 @@ class NativeConsoleCommandTest {
         val script = command[2]
         assertTrue(script.contains("unshare -m"))
         assertTrue(script.contains("mount --make-rprivate /"))
+        assertTrue(script.contains("mount --bind"))
+        assertTrue(script.contains("mount -o remount,bind,exec /mnt/rootfs"))
+        assertTrue(script.contains("ROOTFS_VIEW=/mnt/rootfs"))
+        assertTrue(script.contains('exec chroot "${'
+        assertTrue(script.contains("mount -t tmpfs"))
+        assertTrue(script.contains("mount -t devpts"))
+        assertTrue(script.contains("mount -t proc"))
+        assertTrue(script.contains("mount --bind"))
+        assertTrue(script.contains("exec chroot"))
+        assertTrue(script.contains("/usr/bin/script -qefc"))
+        assertTrue(script.contains("work space"))
+    }
+
+    @Test
+    fun `shell quoting prevents paths from escaping command arguments`() {
+        assertEquals("'a'"'"'b'", NativeConsoleCommand.shellQuote("a'b"))
+    }
+}
+}ROOTFS_VIEW"'))
         assertTrue(script.contains("mount -t tmpfs"))
         assertTrue(script.contains("mount -t devpts"))
         assertTrue(script.contains("mount -t proc"))
