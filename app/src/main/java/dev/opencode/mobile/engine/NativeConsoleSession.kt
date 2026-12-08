@@ -99,32 +99,36 @@ class NativeConsoleSession private constructor(
         private const val MAX_OUTPUT_CHARS = 64 * 1024
 
         fun probeChrootCapabilities(timeoutSeconds: Long = 30): ChrootCapabilities {
-            val probe = """
-                id -u
-                command -v unshare
-                command -v mount
-                command -v chroot
-                unshare -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs /dev && umount /dev' >/dev/null 2>&1 && echo MOUNT_NS_OK
-            """.trimIndent()
-            val process = runCatching {
-                ProcessBuilder("su", "-c", probe)
-                    .redirectErrorStream(true)
-                    .start()
-            }.getOrNull() ?: return ChrootCapabilities(false, false, false, false)
+            val probePath = "/data/local/tmp/opencode-chroot-probe-${android.os.Process.myPid()}"
+            val probe = NativeConsoleCommand.buildChrootProbeCommand(probePath)
+            val processResult = runCatching {
+                ProcessBuilder("su", "-c", probe).redirectErrorStream(true).start()
+            }
+            val process = processResult.getOrElse { error ->
+                return ChrootCapabilities(
+                    isRoot = false,
+                    hasUnshare = false,
+                    hasMount = false,
+                    hasChroot = false,
+                    diagnostic = "无法启动 su：${error.message ?: error.javaClass.simpleName}",
+                )
+            }
 
             return try {
                 if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                     process.destroyForcibly()
-                    return ChrootCapabilities(false, false, false, false)
+                    return ChrootCapabilities(false, false, false, false, diagnostic = "Root / mount namespace 检测超时")
                 }
                 val output = process.inputStream.bufferedReader().use { it.readText() }
                 NativeConsoleCommand.parseChrootCapabilities(process.exitValue(), output)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 process.destroyForcibly()
-                ChrootCapabilities(false, false, false, false)
+                ChrootCapabilities(
+                    false, false, false, false,
+                    diagnostic = "Root 检测异常：${error.message ?: error.javaClass.simpleName}",
+                )
             }
         }
-
         fun start(
             context: Context,
             mode: NativeConsoleMode,
