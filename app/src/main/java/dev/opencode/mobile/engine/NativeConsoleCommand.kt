@@ -8,8 +8,10 @@ data class ChrootCapabilities(
     val hasUnshare: Boolean,
     val hasMount: Boolean,
     val hasChroot: Boolean,
+    val canCreateMountNamespace: Boolean = false,
 ) {
-    val available: Boolean get() = isRoot && hasUnshare && hasMount && hasChroot
+    val available: Boolean
+        get() = isRoot && hasUnshare && hasMount && hasChroot && canCreateMountNamespace
 }
 
 /**
@@ -31,6 +33,7 @@ object NativeConsoleCommand {
             hasUnshare = hasTool("unshare"),
             hasMount = hasTool("mount"),
             hasChroot = hasTool("chroot"),
+            canCreateMountNamespace = lines.any { it == "MOUNT_NS_OK" },
         )
     }
 
