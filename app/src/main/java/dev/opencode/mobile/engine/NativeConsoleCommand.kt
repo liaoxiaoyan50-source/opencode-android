@@ -11,13 +11,19 @@ data class ChrootCapabilities(
     val canCreateMountNamespace: Boolean = false,
     val diagnostic: String? = null,
     val unshareCommand: String? = null,
+    val usesExistingPrivateMountNamespace: Boolean = false,
+    val mountNamespaceError: String? = null,
 ) {
     val available: Boolean
-        get() = isRoot && hasUnshare && hasMount && hasChroot && canCreateMountNamespace
+        get() = isRoot && hasMount && hasChroot &&
+            (usesExistingPrivateMountNamespace || (hasUnshare && canCreateMountNamespace))
 
     val statusMessage: String
-        get() = if (available) "Root 已授权，mount namespace 可用，可以使用 Chroot。"
-        else diagnostic ?: "Chroot 环境不可用；PRoot 仍可使用。"
+        get() = when {
+            !available -> diagnostic ?: "Chroot 环境不可用；PRoot 仍可使用。"
+            usesExistingPrivateMountNamespace -> "KernelSU 已为 OpenCode 提供独立 mount namespace，可以使用 Chroot。"
+            else -> "Root 已授权，mount namespace 可用，可以使用 Chroot。"
+        }
 }
 
 /** Builds commands for the foreground native console only. */
@@ -34,44 +40,77 @@ object NativeConsoleCommand {
         val hasMount = marker("__OPENCODE_MOUNT__")?.isNotBlank() == true || lines.drop(1).any { it == "mount" || it.endsWith("/mount") }
         val hasChroot = marker("__OPENCODE_CHROOT__")?.isNotBlank() == true || lines.drop(1).any { it == "chroot" || it.endsWith("/chroot") }
         val namespaceMarker = marker("__OPENCODE_MOUNT_NS__")
-        val canCreateMountNamespace = namespaceMarker == "ok" || lines.any { it == "MOUNT_NS_OK" }
+        val usesExistingPrivateMountNamespace = namespaceMarker == "existing"
+        val canCreateMountNamespace = namespaceMarker == "ok" || namespaceMarker == "created" ||
+            lines.any { it == "MOUNT_NS_OK" }
+        val mountNamespaceError = marker("__OPENCODE_MOUNT_NS_ERROR__")?.takeIf(String::isNotBlank)
         val diagnostic = when {
             exitCode != 0 -> "Root 探测命令退出，代码 $exitCode：$output"
             !isRoot -> "未能通过 su 获得 UID 0；请检查 Root 管理器中的 OpenCode 授权记录。"
-            !hasUnshare -> "Root 已授权，但系统找不到 unshare 命令。"
             !hasMount -> "Root 已授权，但系统找不到 mount 命令。"
             !hasChroot -> "Root 已授权，但系统找不到 chroot 命令。"
-            !canCreateMountNamespace -> "Root 已授权，但系统拒绝创建可挂载的私有 mount namespace。"
+            !usesExistingPrivateMountNamespace && !hasUnshare && !canCreateMountNamespace ->
+                "Root 已授权，但未检测到可用的私有 mount namespace。请在 KernelSU-Next → 超级用户 → OpenCode → App Profile 中将“挂载命名空间”设为“独立”，然后完全退出并重启 OpenCode。"
+            !usesExistingPrivateMountNamespace && !canCreateMountNamespace ->
+                "Root 已授权，但当前 su 进程没有可用的私有 mount namespace。请在 KernelSU-Next → 超级用户 → OpenCode → App Profile 中将“挂载命名空间”设为“独立”，然后完全退出并重启 OpenCode。"
             else -> null
         }
-        return ChrootCapabilities(isRoot, hasUnshare, hasMount, hasChroot, canCreateMountNamespace, diagnostic, unshareCommand)
+        val detailedDiagnostic = if (diagnostic != null && mountNamespaceError != null) {
+            "$diagnostic 系统返回：$mountNamespaceError"
+        } else diagnostic
+        return ChrootCapabilities(
+            isRoot = isRoot,
+            hasUnshare = hasUnshare,
+            hasMount = hasMount,
+            hasChroot = hasChroot,
+            canCreateMountNamespace = canCreateMountNamespace,
+            diagnostic = detailedDiagnostic,
+            unshareCommand = unshareCommand,
+            usesExistingPrivateMountNamespace = usesExistingPrivateMountNamespace,
+            mountNamespaceError = mountNamespaceError,
+        )
     }
 
     internal fun buildChrootProbeCommand(probePath: String): String {
         val d = "\$"
         val quotedPath = shellQuote(probePath)
         val namespaceProbe = shellQuote(
-            "mount --make-rprivate / && mkdir -p \"${d}1\" && mount -t tmpfs tmpfs \"${d}1\" && umount \"${d}1\" && rmdir \"${d}1\""
+            "mount --make-rprivate / && mkdir -p \"\${d}1\" && mount -t tmpfs tmpfs \"\${d}1\" && umount \"\${d}1\" && rmdir \"\${d}1\""
         )
         return listOf(
             "PROBE_DIR=$quotedPath",
-            "UNSHARE_KIND=" ,
+            "UNSHARE_KIND=",
             "if command -v unshare >/dev/null 2>&1; then UNSHARE_KIND=unshare; elif command -v toybox >/dev/null 2>&1 && toybox --list 2>/dev/null | grep -qx unshare; then UNSHARE_KIND=toybox; fi",
-            "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
-            "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
-            "echo __OPENCODE_UID__=${d}(id -u)",
-            "echo __OPENCODE_UNSHARE__=${d}UNSHARE_KIND",
-            "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
-            "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
-            "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
+            "MOUNT_PATH=\${d}(command -v mount 2>/dev/null || true)",
+            "CHROOT_PATH=\${d}(command -v chroot 2>/dev/null || true)",
+            "echo __OPENCODE_UID__=\${d}(id -u)",
+            "echo __OPENCODE_UNSHARE__=\${d}UNSHARE_KIND",
+            "echo __OPENCODE_MOUNT__=\${d}MOUNT_PATH",
+            "echo __OPENCODE_CHROOT__=\${d}CHROOT_PATH",
+            "mkdir -p \"\${d}PROBE_DIR\" 2>/dev/null || true",
+            "ROOT_NS=\${d}(readlink /proc/1/ns/mnt 2>/dev/null || true)",
+            "SELF_NS=\${d}(readlink /proc/self/ns/mnt 2>/dev/null || true)",
+            "ROOT_SHARED=\${d}(awk '\\$5==\"/\" { found=1; for(i=7;i<=NF && \\$i!=\"-\";i++) if (\\$i ~ /^shared:/) shared=1; print (found && !shared) ? \"no\" : \"yes\"; exit } END { if (!found) print \"yes\" }' /proc/self/mountinfo 2>/dev/null | tail -n 1)",
             "MOUNT_NS=blocked",
-            "if [ \"${d}UNSHARE_KIND\" = toybox ]; then",
-            "  toybox unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
-            "elif [ \"${d}UNSHARE_KIND\" = unshare ]; then",
-            "  unshare -m /system/bin/sh -c $namespaceProbe sh \"${d}PROBE_DIR\" >/dev/null 2>&1 && MOUNT_NS=ok",
+            "MOUNT_ERROR=",
+            "if [ -n \"\${d}SELF_NS\" ] && [ -n \"\${d}ROOT_NS\" ] && [ \"\${d}SELF_NS\" != \"\${d}ROOT_NS\" ] && [ \"\${d}ROOT_SHARED\" = no ]; then",
+            "  if MOUNT_ERROR=\${d}(mount -t tmpfs tmpfs \"\${d}PROBE_DIR\" 2>&1); then",
+            "    if MOUNT_ERROR=\${d}(umount \"\${d}PROBE_DIR\" 2>&1); then MOUNT_NS=existing; else umount \"\${d}PROBE_DIR\" >/dev/null 2>&1 || true; fi",
+            "  fi",
             "fi",
-            "echo __OPENCODE_MOUNT_NS__=${d}MOUNT_NS",
-            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
+            "if [ \"\${d}MOUNT_NS\" = blocked ]; then",
+            "  if [ \"\${d}UNSHARE_KIND\" = toybox ]; then",
+            "    MOUNT_ERROR=\${d}(toybox unshare -m /system/bin/sh -c $namespaceProbe sh \"\${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
+            "  elif [ \"\${d}UNSHARE_KIND\" = unshare ]; then",
+            "    MOUNT_ERROR=\${d}(unshare -m /system/bin/sh -c $namespaceProbe sh \"\${d}PROBE_DIR\" 2>&1) && MOUNT_NS=ok",
+            "  else",
+            "    MOUNT_ERROR=\"unshare command unavailable\"",
+            "  fi",
+            "fi",
+            "echo __OPENCODE_MOUNT_NS__=\${d}MOUNT_NS",
+            "MOUNT_ERROR=\${d}(printf '%s' \"\${d}MOUNT_ERROR\" | tr '\\n' ' ' | tr '\\r' ' ')",
+            "echo __OPENCODE_MOUNT_NS_ERROR__=\${d}MOUNT_ERROR",
+            "rmdir \"\${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
         ).joinToString("\n")
     }
@@ -110,6 +149,7 @@ object NativeConsoleCommand {
         unshareCommand: String = "unshare",
         rows: Int = 24,
         columns: Int = 80,
+        useExistingPrivateMountNamespace: Boolean = false,
     ): List<String> {
         require(unshareCommand == "unshare" || unshareCommand == "toybox") {
             "Unsupported unshare command"
@@ -154,12 +194,18 @@ object NativeConsoleCommand {
             "mount --bind \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color /usr/bin/script -qefc $scriptCommand /dev/null",
         ).joinToString("\n")
-        val unsharePrefix = if (unshareCommand == "toybox") "toybox unshare" else "unshare"
-        val namespaceCommand = listOf(
-            unsharePrefix, "-m", "/system/bin/sh", "-c",
-            shellQuote(script),
-            "opencode-chroot-console",
-            shellQuote(rootfs), shellQuote(workspace), shellQuote(authDir),
+        val commandPrefix = if (useExistingPrivateMountNamespace) {
+            listOf("/system/bin/sh", "-c")
+        } else {
+            val unsharePrefix = if (unshareCommand == "toybox") "toybox unshare" else "unshare"
+            listOf(unsharePrefix, "-m", "/system/bin/sh", "-c")
+        }
+        val namespaceCommand = (
+            commandPrefix + listOf(
+                shellQuote(script),
+                "opencode-chroot-console",
+                shellQuote(rootfs), shellQuote(workspace), shellQuote(authDir),
+            )
         ).joinToString(" ")
         return listOf("su", "-c", namespaceCommand)
     }
