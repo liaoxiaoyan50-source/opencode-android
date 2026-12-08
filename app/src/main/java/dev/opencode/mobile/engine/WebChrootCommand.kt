@@ -89,7 +89,7 @@ internal object WebChrootCommand {
             "set -eu",
             busyBoxDiscoveryScript(),
             "[ -n \"\$eta_busybox\" ] || { echo '[Chroot] KernelSU BusyBox is unavailable' >&2; exit 127; }",
-            "\"\$eta_busybox\" unshare -m --propagation private " +
+            "exec \"\$eta_busybox\" unshare -m --propagation private " +
                 "\"\$eta_busybox\" sh -c ${NativeConsoleCommand.shellQuote(isolatedProbeScript(appPid))}",
         ).joinToString("\n")
         return listOf(
@@ -185,7 +185,7 @@ internal object WebChrootCommand {
             "export OC_PASSWORD OC_PROXY",
             busyBoxDiscoveryScript(),
             "[ -n \"\$eta_busybox\" ] || { echo '[Chroot] KernelSU BusyBox is unavailable' >&2; exit 127; }",
-            "\"\$eta_busybox\" unshare -m --propagation private " +
+            "exec \"\$eta_busybox\" unshare -m --propagation private " +
                 "\"\$eta_busybox\" sh -c ${NativeConsoleCommand.shellQuote(innerScript)}",
         ).joinToString("\n")
 
