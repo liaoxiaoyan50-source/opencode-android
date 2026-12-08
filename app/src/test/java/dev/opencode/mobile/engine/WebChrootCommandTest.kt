@@ -38,7 +38,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("mount -t sysfs -o ro"))
         assertTrue(script.contains("mount \"\$WORKSPACE\" \"\$ROOTFS_VIEW/workspace\""))
         assertTrue(script.contains("mount \"\$AUTH_DIR\" \"\$ROOTFS_VIEW/root/.config/opencode\""))
-        assertTrue(script.contains("mount -o bind \"\$STORAGE_ROOT\" \"\$ROOTFS_VIEW/sdcard\""))
+        assertTrue(script.contains("mount \"\$STORAGE_ROOT\" \"\$ROOTFS_VIEW/sdcard\""))
         assertTrue(script.contains("cd \"\\$ROOTFS_VIEW\""))
         assertTrue(script.contains("exec chroot \"\$ROOTFS_VIEW\""))
         assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
