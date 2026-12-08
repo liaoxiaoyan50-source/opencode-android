@@ -682,12 +682,26 @@ class EngineService : Service() {
     fun buildProotCommand(mode: ExecMode, port: Int, traceQemu: Boolean = false): List<String> {
         val proot = "$nativeDir/libproot.so"
         val qemu = "$nativeDir/libqemu_aarch64.so"
+        // Persistent PTY uses a private writable state/temp location. Android's /tmp may be
+        // unavailable inside the app sandbox, so do not let opencode-pty put its Unix socket there.
+        val ptyStateDir = File(rootfs, "root/.local/state/opencode")
+        val ptyTempDir = File(rootfs, "root/.local/tmp")
+        check(ptyStateDir.isDirectory || ptyStateDir.mkdirs()) {
+            "无法创建 OpenCode PTY 状态目录: ${ptyStateDir.absolutePath}"
+        }
+        check(ptyTempDir.isDirectory || ptyTempDir.mkdirs()) {
+            "无法创建 OpenCode 临时目录: ${ptyTempDir.absolutePath}"
+        }
+
         // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
         val env = listOf(
             "HOME=/root",                                // P1 §3.6
             "LANG=C.UTF-8", "LC_ALL=C.UTF-8",            // P1 §3.6: 中文乱码修复(社区实测必须)
             "PATH=/usr/local/bin:/usr/bin:/bin",         // P1 §3.6
             "XDG_DATA_HOME=/root/.local/share",          // P1 §3.6: 会话库目录锚点
+            "XDG_STATE_HOME=/root/.local/state",
+            "TMPDIR=/root/.local/tmp",
+            "OPENCODE_PTY_SOCKET_DIR=/root/.local/state/opencode/pty-sockets",
             "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
             "HTTPS_PROXY=${Settings.proxy(this)}",
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理

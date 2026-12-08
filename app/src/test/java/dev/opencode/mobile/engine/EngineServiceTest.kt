@@ -38,6 +38,10 @@ class EngineServiceTest {
         assertTrue(cmd.contains("--hostname"), "缺 --hostname")
         assertTrue(cmd.contains("127.0.0.1"), "缺回环地址(安全红线)")
         assertTrue(cmd.contains("49375"), "缺端口")
+        // OpenCode persistent PTY must not rely on Android's possibly read-only /tmp.
+        assertTrue(cmd.contains("XDG_STATE_HOME=/root/.local/state"))
+        assertTrue(cmd.contains("TMPDIR=/root/.local/tmp"))
+        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/root/.local/state/opencode/pty-sockets"))
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")
         assertTrue(cmd.none { it.endsWith(":/sdcard") }, "未经授权不得暴露 /sdcard")
