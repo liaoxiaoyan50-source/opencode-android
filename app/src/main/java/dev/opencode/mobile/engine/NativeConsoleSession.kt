@@ -98,6 +98,27 @@ class NativeConsoleSession private constructor(
         private const val MAX_INPUT_CHARS = 8_192
         private const val MAX_OUTPUT_CHARS = 64 * 1024
 
+        /**
+         * Expose Android shared storage only when the normal Android storage permission policy
+         * grants it. Root access alone must not bypass scoped-storage restrictions.
+         */
+        private fun resolveSharedStorageRoot(context: Context): String? {
+            val storageRoot = android.os.Environment.getExternalStorageDirectory()
+            val granted = hasSharedStorageAccess(
+                apiLevel = android.os.Build.VERSION.SDK_INT,
+                hasAllFilesAccess = { android.os.Environment.isExternalStorageManager() },
+                canReadExternalStorage = {
+                    context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                },
+                canWriteExternalStorage = {
+                    context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                },
+            )
+            return storageRoot.takeIf { granted && it.isDirectory && it.canRead() }?.absolutePath
+        }
+
         fun probeChrootCapabilities(timeoutSeconds: Long = 30): ChrootCapabilities {
             val probePath = "/data/local/tmp/opencode-mount-probe-${android.os.Process.myPid()}"
             val probe = NativeConsoleCommand.buildChrootProbeCommand(probePath)
@@ -151,6 +172,7 @@ class NativeConsoleSession private constructor(
             val authDir = File(appContext.filesDir, "oc-auth")
             check(workspace.isDirectory || workspace.mkdirs()) { "无法创建 workspace 目录" }
             check(authDir.isDirectory || authDir.mkdirs()) { "无法创建 OpenCode 配置目录" }
+            val sharedStorageRoot = resolveSharedStorageRoot(appContext)
 
             val processBuilder = when (mode) {
                 NativeConsoleMode.PROOT -> {
@@ -165,6 +187,7 @@ class NativeConsoleSession private constructor(
                             workspace = workspace.absolutePath,
                             authDir = authDir.absolutePath,
                             execMode = execMode,
+                            sharedStorageRoot = sharedStorageRoot,
                         ),
                     ).apply {
                         environment().remove("PROOT_FORCE_FOREIGN_BINARY")
@@ -184,6 +207,7 @@ class NativeConsoleSession private constructor(
                             workspace = workspace.absolutePath,
                             authDir = authDir.absolutePath,
                             useExistingPrivateMountNamespace = capabilities.usesExistingPrivateMountNamespace,
+                            sharedStorageRoot = sharedStorageRoot,
                         ),
                     )
                 }

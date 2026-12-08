@@ -253,6 +253,56 @@ class NativeConsoleCommandTest {
     }
 
     @Test
+    fun `proot console maps shared storage only when an authorized root is provided`() {
+        val withoutStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+        )
+        val withStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertFalse(withoutStorage.contains("/storage/emulated/0:/sdcard"))
+        assertTrue(withStorage.containsAll(listOf("-b", "/storage/emulated/0:/sdcard")))
+    }
+
+    @Test
+    fun `chroot console mounts the authorized shared-storage directory`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertTrue(command[2].contains("/storage/emulated/0"))
+        assertTrue(command[2].contains("/sdcard"))
+    }
+
+    @Test
+    fun `chroot console does not expose shared storage without an authorized root`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertFalse(command[2].contains("/storage/emulated/0"))
+    }
+
+    @Test
     fun `shell quoting prevents paths from escaping command arguments`() {
         assertEquals("'a'\"'\"'b'", NativeConsoleCommand.shellQuote("a'b"))
     }

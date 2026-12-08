@@ -136,6 +136,7 @@ object NativeConsoleCommand {
         execMode: ExecMode,
         rows: Int = 24,
         columns: Int = 80,
+        sharedStorageRoot: String? = null,
     ): List<String> {
         val safeRows = rows.coerceIn(10, 100)
         val safeColumns = columns.coerceIn(30, 240)
@@ -146,6 +147,11 @@ object NativeConsoleCommand {
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
             "-b", "$workspace:/workspace",
             "-b", "$authDir:/root/.config/opencode",
+        )
+        if (!sharedStorageRoot.isNullOrBlank()) {
+            command += listOf("-b", "$sharedStorageRoot:/sdcard")
+        }
+        command += listOf(
             "/usr/bin/env", "-i",
             "HOME=/root", "LANG=C.UTF-8", "LC_ALL=C.UTF-8",
             "PATH=/usr/local/bin:/usr/bin:/bin", "TERM=xterm-256color",
@@ -163,6 +169,7 @@ object NativeConsoleCommand {
         rows: Int = 24,
         columns: Int = 80,
         useExistingPrivateMountNamespace: Boolean,
+        sharedStorageRoot: String? = null,
     ): List<String> {
         require(useExistingPrivateMountNamespace) {
             "Chroot requires a KernelSU-provided private mount namespace"
@@ -177,6 +184,7 @@ object NativeConsoleCommand {
             "ROOTFS=${d}1",
             "WORKSPACE=${d}2",
             "AUTH_DIR=${d}3",
+            "STORAGE_ROOT=${d}4",
             "# Keep exec permission local to this private mount namespace.",
             "mkdir -p /mnt",
             "mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /mnt",
@@ -184,7 +192,7 @@ object NativeConsoleCommand {
             "mount \"${d}ROOTFS\" /mnt/rootfs",
             "mount -o remount,bind,exec /mnt/rootfs",
             "ROOTFS_VIEW=/mnt/rootfs",
-            "mkdir -p \"${d}ROOTFS_VIEW/dev\" \"${d}ROOTFS_VIEW/proc\" \"${d}ROOTFS_VIEW/sys\" \"${d}ROOTFS_VIEW/workspace\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
+            "mkdir -p \"${d}ROOTFS_VIEW/dev\" \"${d}ROOTFS_VIEW/proc\" \"${d}ROOTFS_VIEW/sys\" \"${d}ROOTFS_VIEW/workspace\" \"${d}ROOTFS_VIEW/sdcard\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "# Android Toybox auto-detects directory-to-directory bind mounts.",
             "# Binding /dev/null onto a regular file makes Toybox try a loop device.",
             "mount /dev \"${d}ROOTFS_VIEW/dev\"",
@@ -192,6 +200,9 @@ object NativeConsoleCommand {
             "mount -t sysfs -o ro,nosuid,nodev,noexec sysfs \"${d}ROOTFS_VIEW/sys\" 2>/dev/null || true",
             "mount \"${d}WORKSPACE\" \"${d}ROOTFS_VIEW/workspace\"",
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
+            "if [ -n \"${d}STORAGE_ROOT\" ] && [ -d \"${d}STORAGE_ROOT\" ]; then",
+            "  if mount \"${d}STORAGE_ROOT\" \"${d}ROOTFS_VIEW/sdcard\"; then echo '[Chroot] /sdcard 已挂载'; else echo '[Chroot] 警告：/sdcard 挂载失败'; fi",
+            "fi",
             "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color /usr/bin/script -qefc $scriptCommand /dev/null",
         ).joinToString("\n")
         val commandPrefix = listOf("/system/bin/sh", "-c")
@@ -200,6 +211,7 @@ object NativeConsoleCommand {
                 shellQuote(script),
                 "opencode-chroot-console",
                 shellQuote(rootfs), shellQuote(workspace), shellQuote(authDir),
+                shellQuote(sharedStorageRoot.orEmpty()),
             )
         ).joinToString(" ")
         return listOf("su", "-c", namespaceCommand)
