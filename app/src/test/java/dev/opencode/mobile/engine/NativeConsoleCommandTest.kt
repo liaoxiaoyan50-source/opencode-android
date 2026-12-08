@@ -15,6 +15,9 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=existing",
+            "__OPENCODE_APP_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SELF_MOUNT_NS__=mnt:[4026533001]",
+            "__OPENCODE_SHARED_MOUNTS__=no",
         ).joinToString("\n")
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
@@ -52,6 +55,9 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=existing",
+            "__OPENCODE_APP_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SELF_MOUNT_NS__=mnt:[4026533001]",
+            "__OPENCODE_SHARED_MOUNTS__=no",
         ).joinToString("\n")
 
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
@@ -86,7 +92,7 @@ class NativeConsoleCommandTest {
 
         assertTrue(probe.contains("/proc/4242/ns/mnt"))
         assertTrue(probe.contains("SELF_NS") && probe.contains("APP_NS"))
-        assertTrue(probe.contains("SELF_NS" + " = " + "\\$APP_NS"))
+        assertTrue(probe.contains("su shares OpenCode app mount namespace"))
         assertTrue(probe.contains("__OPENCODE_APP_MOUNT_NS__"))
         assertTrue(probe.contains("__OPENCODE_SHARED_MOUNTS__"))
     }
@@ -101,6 +107,45 @@ class NativeConsoleCommandTest {
         assertTrue(probe.contains("su shares OpenCode app mount namespace"))
         assertTrue(probe.contains("shared:[0-9]+"))
         assertTrue(probe.contains("MOUNT_NS=blocked"))
+    }
+
+
+    @Test
+    fun `Chroot parser rejects the Web app mount namespace`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_APP_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SELF_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SHARED_MOUNTS__=no",
+            "__OPENCODE_MOUNT_NS__=existing",
+        ).joinToString("\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertFalse(capabilities.available)
+        assertTrue(capabilities.statusMessage.contains("共用 mount namespace"))
+    }
+
+    @Test
+    fun `Chroot parser rejects mount propagation shared with other processes`() {
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_CAP_EFF__=0000000000240000",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_APP_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SELF_MOUNT_NS__=mnt:[4026533001]",
+            "__OPENCODE_SHARED_MOUNTS__=yes",
+            "__OPENCODE_MOUNT_NS__=existing",
+        ).joinToString("\n")
+
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+
+        assertFalse(capabilities.available)
+        assertTrue(capabilities.statusMessage.contains("shared mount"))
     }
 
     @Test
@@ -151,6 +196,9 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=existing",
+            "__OPENCODE_APP_MOUNT_NS__=mnt:[4026533000]",
+            "__OPENCODE_SELF_MOUNT_NS__=mnt:[4026533001]",
+            "__OPENCODE_SHARED_MOUNTS__=no",
         ).joinToString("\n")
 
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
