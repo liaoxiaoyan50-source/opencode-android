@@ -63,7 +63,7 @@ class WebChrootCommandTest {
         )
 
         assertFalse(launch.command.last().contains("/storage/emulated/0"))
-        assertFalse(launch.command.last().contains("mount -o bind \"\$STORAGE_ROOT\""))
+        assertTrue(launch.command.last().contains("STORAGE_ROOT=''"))
     }
 
     @Test
