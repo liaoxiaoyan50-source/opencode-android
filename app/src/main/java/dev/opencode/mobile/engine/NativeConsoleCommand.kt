@@ -114,7 +114,7 @@ object NativeConsoleCommand {
             "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_ERROR",
             "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
-        ).joinToString(\"\\n\")
+        ).joinToString("\n")
     }
     fun buildProotCommand(
         nativeDir: String,
