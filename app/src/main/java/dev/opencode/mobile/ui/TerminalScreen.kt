@@ -83,7 +83,8 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
 
     fun connect(targetMode: NativeConsoleMode) {
         if (targetMode == NativeConsoleMode.CHROOT && chrootCapabilities?.available != true) {
-            errorMessage = "Chroot 不可用：需要 Root 授权和 unshare / mount / chroot 命令。"
+            errorMessage = chrootCapabilities?.statusMessage
+                ?: "Root 权限和挂载能力尚未检测完成，请点重连后再试。"
             return
         }
         session?.close()
@@ -105,7 +106,11 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
     }
 
     DisposableEffect(session) {
-        onDispose { session?.close() }
+        // Capture the session associated with this effect key. Reading the delegated state
+        // inside onDispose would see the NEW session when the key changes from null to a process,
+        // immediately closing the process we just started.
+        val sessionToDispose = session
+        onDispose { sessionToDispose?.close() }
     }
 
     LaunchedEffect(Unit) {
@@ -119,7 +124,7 @@ fun TerminalScreen(context: Context, onBack: () -> Unit) {
         if (mode == NativeConsoleMode.CHROOT && !capabilities.available) {
             mode = NativeConsoleMode.PROOT
             preferences.edit().putString("mode", NativeConsoleMode.PROOT.name).apply()
-            notice = "未检测到可用的 Chroot 权限或挂载命令，已安全切回 PRoot。"
+            notice = "${capabilities.statusMessage} 已安全切回 PRoot。"
             connect(NativeConsoleMode.PROOT)
         } else {
             connect(mode)
