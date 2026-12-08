@@ -287,6 +287,26 @@ class NativeConsoleCommandTest {
         assertTrue(command[qemu + 1].endsWith("/libqemu_aarch64.so"))
     }
 
+
+    @Test
+    fun `Chroot rechecks namespace isolation in the actual su mount process before mounting`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+            appPid = 4242,
+        )
+        val script = command[2]
+        val firstMount = script.indexOf("mount -t tmpfs")
+        val namespaceGuard = script.indexOf("Chroot refusing")
+
+        assertTrue(script.contains("APP_PID=4242"))
+        assertTrue(script.contains("/proc/") && script.contains("/ns/mnt"))
+        assertTrue(script.contains("SHARED_MOUNTS"))
+        assertTrue(namespaceGuard >= 0 && namespaceGuard < firstMount)
+    }
+
     @Test
     fun `chroot console bind mounts the whole dev directory without loop binding device nodes`() {
         val command = NativeConsoleCommand.buildChrootCommand(
