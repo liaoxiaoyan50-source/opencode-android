@@ -388,7 +388,8 @@ class EngineService : Service() {
         // Prefer a real KernelSU Root Chroot for the official Web server. PRoot remains
         // the compatibility backend only when the device cannot prove UID 0 + private mounts.
         val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
-        if (rootCapabilities.isRoot && !rootCapabilities.available) {
+        val rootProbeTimedOut = rootCapabilities.diagnostic?.contains("探测超时") == true
+        if (!rootCapabilities.available && (rootCapabilities.isRoot || rootProbeTimedOut)) {
             return fail(
                 "KernelSU Root Chroot 不可用，已阻止降级到 PRoot",
                 rootCapabilities.statusMessage + "\n" +
