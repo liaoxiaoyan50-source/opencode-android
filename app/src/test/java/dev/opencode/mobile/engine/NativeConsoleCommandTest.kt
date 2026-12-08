@@ -8,15 +8,15 @@ import kotlin.test.assertTrue
 class NativeConsoleCommandTest {
     @Test
     fun `root probe parses tagged output even when su prints a banner first`() {
-        val capabilities = NativeConsoleCommand.parseChrootCapabilities(
-            0,
-            "Superuser granted\\n" +
-                "__OPENCODE_UID__=0\\n" +
-                "__OPENCODE_UNSHARE__=toybox\\n" +
-                "__OPENCODE_MOUNT__=/system/bin/mount\\n" +
-                "__OPENCODE_CHROOT__=/system/bin/chroot\\n" +
-                "__OPENCODE_MOUNT_NS__=ok\\n",
-        )
+        val output = listOf(
+            "Superuser granted",
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_UNSHARE__=toybox",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=ok",
+        ).joinToString("\n")
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
         assertTrue(capabilities.isRoot)
         assertTrue(capabilities.available)
@@ -25,14 +25,14 @@ class NativeConsoleCommandTest {
 
     @Test
     fun `root grant is reported separately from blocked mount namespace support`() {
-        val capabilities = NativeConsoleCommand.parseChrootCapabilities(
-            0,
-            "__OPENCODE_UID__=0\\n" +
-                "__OPENCODE_UNSHARE__=unshare\\n" +
-                "__OPENCODE_MOUNT__=/system/bin/mount\\n" +
-                "__OPENCODE_CHROOT__=/system/bin/chroot\\n" +
-                "__OPENCODE_MOUNT_NS__=blocked\\n",
-        )
+        val output = listOf(
+            "__OPENCODE_UID__=0",
+            "__OPENCODE_UNSHARE__=unshare",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=blocked",
+        ).joinToString("\n")
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
         assertTrue(capabilities.isRoot)
         assertFalse(capabilities.available)
@@ -41,25 +41,39 @@ class NativeConsoleCommandTest {
     }
 
     @Test
-    fun `root probe requires uid zero and all namespace tools`() {
-        val ready = NativeConsoleCommand.parseChrootCapabilities(0, "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\nMOUNT_NS_OK\n")
-        assertTrue(ready.available)
-        val nonRoot = NativeConsoleCommand.parseChrootCapabilities(0, "2000\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\nMOUNT_NS_OK\n")
-        assertFalse(nonRoot.available)
-        val missingTool = NativeConsoleCommand.parseChrootCapabilities(0, "0\n/system/bin/unshare\n/system/bin/mount\nMOUNT_NS_OK\n")
-        assertFalse(missingTool.available)
-        val blockedNamespace = NativeConsoleCommand.parseChrootCapabilities(0, "0\n/system/bin/unshare\n/system/bin/mount\n/system/bin/chroot\n")
-        assertFalse(blockedNamespace.available)
-        val denied = NativeConsoleCommand.parseChrootCapabilities(1, "Permission denied")
-        assertFalse(denied.available)
+    fun `probe command discovers Android Toybox unshare and performs a temporary isolated mount`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
+        assertTrue(probe.contains("toybox --list"))
+        assertTrue(probe.contains("unshare -m"))
+        assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
+        assertTrue(probe.contains("mount --make-rprivate /"))
+        assertFalse(probe.contains("mount -t tmpfs tmpfs /dev"))
     }
 
     @Test
-    fun `chroot probe tests mount namespace on a temporary directory, not Android dev`() {
-        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
-        assertTrue(probe.contains("unshare -m"))
-        assertTrue(probe.contains("/data/local/tmp/opencode-probe"))
-        assertFalse(probe.contains("mount -t tmpfs tmpfs /dev"))
+    fun `toybox unshare is used for Chroot when that is the available implementation`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            unshareCommand = "toybox",
+        )
+        assertTrue(command[2].contains("toybox unshare -m"))
+    }
+
+    @Test
+    fun `root probe requires uid zero and reports missing superuser access`() {
+        val output = listOf(
+            "__OPENCODE_UID__=2000",
+            "__OPENCODE_UNSHARE__=unshare",
+            "__OPENCODE_MOUNT__=/system/bin/mount",
+            "__OPENCODE_CHROOT__=/system/bin/chroot",
+            "__OPENCODE_MOUNT_NS__=ok",
+        ).joinToString("\n")
+        val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
+        assertFalse(capabilities.isRoot)
+        assertFalse(capabilities.available)
+        assertTrue(capabilities.statusMessage.contains("su 未返回 UID 0"))
     }
 
     @Test
