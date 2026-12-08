@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.opencode.mobile.engine.EngineService
@@ -194,6 +195,7 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
 private sealed class Nav {
     data object Web : Nav()
     data object Settings : Nav()
+    data object Console : Nav()
 }
 
 @Composable
@@ -203,7 +205,12 @@ internal fun AppRoot(app: AppController, webFileChooserChromeClient: WebFileChoo
     val webViewScale by app.webViewScale.collectAsState()
     var nav by remember { mutableStateOf<Nav>(Nav.Web) }
 
-    BackHandler(enabled = nav != Nav.Web) { nav = Nav.Web }
+    BackHandler(enabled = nav != Nav.Web) {
+        nav = when (nav) {
+            Nav.Console -> Nav.Settings
+            Nav.Settings, Nav.Web -> Nav.Web
+        }
+    }
 
     // Hide only the top status-bar inset; keep the bottom system navigation/gesture area clear.
     Box(
@@ -220,7 +227,15 @@ internal fun AppRoot(app: AppController, webFileChooserChromeClient: WebFileChoo
                 onOpenSettings = { nav = Nav.Settings },
                 webFileChooserChromeClient = webFileChooserChromeClient,
             )
-            Nav.Settings -> SettingsScreen(app = app, onBack = { nav = Nav.Web })
+            Nav.Settings -> SettingsScreen(
+                app = app,
+                onBack = { nav = Nav.Web },
+                onOpenConsole = { nav = Nav.Console },
+            )
+            Nav.Console -> TerminalScreen(
+                context = LocalContext.current,
+                onBack = { nav = Nav.Settings },
+            )
         }
     }
 }
