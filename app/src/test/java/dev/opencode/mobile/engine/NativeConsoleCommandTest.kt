@@ -240,10 +240,11 @@ class NativeConsoleCommandTest {
         val script = command[2]
         assertFalse(script.contains("unshare -m"))
         assertFalse(script.contains("mount --make-rprivate /"))
-        assertTrue(script.contains("mount --bind \"${'$'}ROOTFS\" /mnt/rootfs"))
+        assertTrue(script.contains("mount \"$ROOTFS\" /mnt/rootfs"))
         assertTrue(script.contains("mount -o remount,bind,exec /mnt/rootfs"))
         assertTrue(script.contains("ROOTFS_VIEW=/mnt/rootfs"))
-        assertTrue(script.contains("mount -t devpts"))
+        assertTrue(script.contains("mount /dev \"$ROOTFS_VIEW/dev\""))
+        assertFalse(script.contains("mount -t devpts"))
         assertTrue(script.contains("mount -t proc"))
         assertTrue(script.contains("exec chroot \"${'$'}ROOTFS_VIEW\""))
         assertTrue(script.contains("/usr/bin/script -qefc"))
