@@ -76,6 +76,33 @@ class NativeConsoleCommandTest {
         assertFalse(capabilities.available)
     }
 
+
+    @Test
+    fun `Chroot probe compares the su namespace with the OpenCode app namespace`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand(
+            "/data/local/tmp/opencode-probe",
+            appPid = 4242,
+        )
+
+        assertTrue(probe.contains("/proc/4242/ns/mnt"))
+        assertTrue(probe.contains("SELF_NS") && probe.contains("APP_NS"))
+        assertTrue(probe.contains("SELF_NS" + " = " + "\\$APP_NS"))
+        assertTrue(probe.contains("__OPENCODE_APP_MOUNT_NS__"))
+        assertTrue(probe.contains("__OPENCODE_SHARED_MOUNTS__"))
+    }
+
+    @Test
+    fun `Chroot probe refuses a namespace shared with the Web app process`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand(
+            "/data/local/tmp/opencode-probe",
+            appPid = 4242,
+        )
+
+        assertTrue(probe.contains("su shares OpenCode app mount namespace"))
+        assertTrue(probe.contains("shared:[0-9]+"))
+        assertTrue(probe.contains("MOUNT_NS=blocked"))
+    }
+
     @Test
     fun `root probe checks only the root mount propagation record`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
