@@ -163,6 +163,7 @@ class NativeConsoleSession private constructor(
                             execMode = execMode,
                         ),
                     ).apply {
+                        environment().remove("PROOT_FORCE_FOREIGN_BINARY")
                         environment().putAll(
                             prootRuntimeEnvironment(nativeDir, tmpDir.absolutePath, execMode),
                         )
