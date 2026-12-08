@@ -89,40 +89,40 @@ object NativeConsoleCommand {
         val scriptCommand = shellQuote(guestShell)
         val isolatedMountScript = """
             set -eu
-            ROOTFS=\$1
-            WORKSPACE=\$2
-            AUTH_DIR=\$3
+            ROOTFS=${'$'}1
+            WORKSPACE=${'$'}2
+            AUTH_DIR=${'$'}3
 
             # unshare -m gave this process a private mount table. Make all mounts private
             # before creating guest mounts so nothing propagates back to Android.
             mount --make-rprivate /
-            mkdir -p "\$ROOTFS/dev" "\$ROOTFS/proc" "\$ROOTFS/sys" \
-                "\$ROOTFS/workspace" "\$ROOTFS/root/.config/opencode"
+            mkdir -p "${'$'}ROOTFS/dev" "${'$'}ROOTFS/proc" "${'$'}ROOTFS/sys" \
+                "${'$'}ROOTFS/workspace" "${'$'}ROOTFS/root/.config/opencode"
 
             # Build a minimal, private /dev instead of bind-mounting Android's whole /dev.
-            mount -t tmpfs -o mode=755,nosuid tmpfs "\$ROOTFS/dev"
-            mkdir -p "\$ROOTFS/dev/pts" "\$ROOTFS/dev/shm"
+            mount -t tmpfs -o mode=755,nosuid tmpfs "${'$'}ROOTFS/dev"
+            mkdir -p "${'$'}ROOTFS/dev/pts" "${'$'}ROOTFS/dev/shm"
             for device in null zero random urandom tty; do
-                if [ -e "/dev/\$device" ]; then
-                    : > "\$ROOTFS/dev/\$device"
-                    mount --bind "/dev/\$device" "\$ROOTFS/dev/\$device"
+                if [ -e "/dev/${'$'}device" ]; then
+                    : > "${'$'}ROOTFS/dev/${'$'}device"
+                    mount --bind "/dev/${'$'}device" "${'$'}ROOTFS/dev/${'$'}device"
                 fi
             done
-            mount -t devpts devpts "\$ROOTFS/dev/pts" \
+            mount -t devpts devpts "${'$'}ROOTFS/dev/pts" \
                 -o nosuid,noexec,mode=0620,ptmxmode=0666
-            ln -s pts/ptmx "\$ROOTFS/dev/ptmx"
-            mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "\$ROOTFS/dev/shm"
+            ln -s pts/ptmx "${'$'}ROOTFS/dev/ptmx"
+            mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "${'$'}ROOTFS/dev/shm"
 
-            mount -t proc -o nosuid,nodev,noexec proc "\$ROOTFS/proc"
+            mount -t proc -o nosuid,nodev,noexec proc "${'$'}ROOTFS/proc"
             # sysfs is useful but not required for a command shell on kernels that deny it.
-            mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "\$ROOTFS/sys" 2>/dev/null || true
-            mount --bind "\$WORKSPACE" "\$ROOTFS/workspace"
-            mount --bind "\$AUTH_DIR" "\$ROOTFS/root/.config/opencode"
+            mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "${'$'}ROOTFS/sys" 2>/dev/null || true
+            mount --bind "${'$'}WORKSPACE" "${'$'}ROOTFS/workspace"
+            mount --bind "${'$'}AUTH_DIR" "${'$'}ROOTFS/root/.config/opencode"
 
-            exec chroot "\$ROOTFS" /usr/bin/env -i \
+            exec chroot "${'$'}ROOTFS" /usr/bin/env -i \
                 HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 \
                 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color \
-                /usr/bin/script -qefc \${shellQuote(guestShell)} /dev/null
+                /usr/bin/script -qefc $scriptCommand /dev/null
         """.trimIndent()
         val namespaceCommand = listOf(
             "unshare", "-m", "/system/bin/sh", "-c",
