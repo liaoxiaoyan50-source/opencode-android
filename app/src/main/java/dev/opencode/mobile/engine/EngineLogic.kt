@@ -160,6 +160,34 @@ internal fun prepareSharedStorageMountPoint(rootfs: File, sharedStorageRoot: Str
     return sharedStorageRoot
 }
 
+/** Build the real PRoot bind arguments and ensure the guest target exists first. */
+internal fun buildSharedStorageBindArguments(rootfs: File, sharedStorageRoot: String?): List<String> {
+    val source = prepareSharedStorageMountPoint(rootfs, sharedStorageRoot) ?: return emptyList()
+    return listOf("-b", "$source:/sdcard")
+}
+
+/**
+ * Prepare a short guest socket base for OpenCode's persistent PTY daemon.
+ * The helper appends opencode-pty-<uid>/<32-hex-digest>.sock to this base.
+ * Validate the PRoot-translated host path, including its terminating NUL byte.
+ */
+internal fun preparePtySocketDirectory(rootfs: File, uid: Int = 0): String {
+    require(uid >= 0) { "PTY uid must not be negative" }
+    val base = File(rootfs, "x")
+    check(base.isDirectory || (!base.exists() && base.mkdirs())) {
+        "无法创建 OpenCode PTY socket 目录: ${base.absolutePath}"
+    }
+    val socketDirectory = File(base, "opencode-pty-$uid")
+    val socketPath = File(socketDirectory, "0".repeat(32) + ".sock")
+    val pathBytesIncludingNul = socketPath.absolutePath.toByteArray(Charsets.UTF_8).size + 1
+    check(pathBytesIncludingNul <= UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES) {
+        "OpenCode PTY Unix socket 路径过长: ${pathBytesIncludingNul - 1} bytes (maximum ${UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES - 1})"
+    }
+    return "/x"
+}
+
+private const val UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES = 108
+
 /** Shared storage access policy across Android releases. */
 internal fun hasSharedStorageAccess(
     apiLevel: Int,
