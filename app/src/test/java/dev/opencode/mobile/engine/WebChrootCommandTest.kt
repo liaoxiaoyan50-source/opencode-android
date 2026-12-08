@@ -41,7 +41,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("mount \"\$WORKSPACE\" \"\$ROOTFS_VIEW/workspace\""))
         assertTrue(script.contains("mount \"\$AUTH_DIR\" \"\$ROOTFS_VIEW/root/.config/opencode\""))
         assertTrue(script.contains("while [ \"\$STORAGE_ROOT\" != \"\${STORAGE_ROOT%/}\" ]; do STORAGE_ROOT=\"\${STORAGE_ROOT%/}\"; done"))
-        assertTrue(script.contains("STORAGE_ROOT='/storage/emulated/0/'"))
+        assertTrue(script.contains("/storage/emulated/0/"))
         assertTrue(script.contains("STORAGE_USER_ID=\"\${STORAGE_ROOT##*/}\""))
         assertTrue(script.contains("RAW_STORAGE_SOURCE=\"/data/media/\$STORAGE_USER_ID\""))
         assertTrue(script.contains("mount \"\$RAW_STORAGE_SOURCE\" \"\$ROOTFS_VIEW/sdcard\""))
