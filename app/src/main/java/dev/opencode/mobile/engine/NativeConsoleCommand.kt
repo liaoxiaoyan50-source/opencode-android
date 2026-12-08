@@ -9,6 +9,7 @@ data class ChrootCapabilities(
     val hasMount: Boolean,
     val hasChroot: Boolean,
     val canCreateMountNamespace: Boolean = false,
+    val diagnostic: String? = null,
 ) {
     val available: Boolean
         get() = isRoot && hasUnshare && hasMount && hasChroot && canCreateMountNamespace
@@ -17,18 +18,43 @@ data class ChrootCapabilities(
 /** Builds commands for the foreground native console only. */
 object NativeConsoleCommand {
     fun parseChrootCapabilities(exitCode: Int, output: String): ChrootCapabilities {
-        if (exitCode != 0) return ChrootCapabilities(false, false, false, false)
         val lines = output.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
         val isRoot = lines.firstOrNull() == "0"
         val toolPaths = lines.drop(1)
         fun hasTool(name: String): Boolean = toolPaths.any { it == name || it.endsWith("/$name") }
-        return ChrootCapabilities(
-            isRoot = isRoot,
-            hasUnshare = hasTool("unshare"),
-            hasMount = hasTool("mount"),
-            hasChroot = hasTool("chroot"),
-            canCreateMountNamespace = lines.any { it == "MOUNT_NS_OK" },
-        )
+        val hasUnshare = hasTool("unshare")
+        val hasMount = hasTool("mount")
+        val hasChroot = hasTool("chroot")
+        val canCreateMountNamespace = lines.any { it == "MOUNT_NS_OK" }
+        val diagnostic = when {
+            exitCode != 0 -> "Root 探测命令退出，代码 $exitCode：$output"
+            !isRoot -> "su 未返回 UID 0：${lines.firstOrNull() ?: "无输出"}"
+            !hasUnshare -> "Root 已授权，但系统找不到 unshare 命令"
+            !hasMount -> "Root 已授权，但系统找不到 mount 命令"
+            !hasChroot -> "Root 已授权，但系统找不到 chroot 命令"
+            !canCreateMountNamespace -> "Root 已授权，但私有 mount namespace 挂载测试失败"
+            else -> null
+        }
+        return ChrootCapabilities(isRoot, hasUnshare, hasMount, hasChroot, canCreateMountNamespace, diagnostic)
+    }
+
+    internal fun buildChrootProbeCommand(probePath: String): String {
+        val quotedPath = shellQuote(probePath)
+        return listOf(
+            "set -eu",
+            "id -u",
+            "command -v unshare",
+            "command -v mount",
+            "command -v chroot",
+            "PROBE_DIR=$quotedPath",
+            "mkdir -p \"\$PROBE_DIR\"",
+            "if unshare -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs \"\$1\" && umount \"\$1\"' sh \"\$PROBE_DIR\" >/dev/null 2>&1; then",
+            "  echo MOUNT_NS_OK",
+            "else",
+            "  echo MOUNT_NS_FAILED",
+            "fi",
+            "rmdir \"\$PROBE_DIR\" 2>/dev/null || true",
+        ).joinToString("\\n")
     }
 
     fun buildProotCommand(
