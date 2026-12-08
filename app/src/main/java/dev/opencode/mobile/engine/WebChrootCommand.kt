@@ -82,7 +82,6 @@ internal object WebChrootCommand {
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "if [ -n \"${d}STORAGE_ROOT\" ] && [ -d \"${d}STORAGE_ROOT\" ]; then",
             "  if mount \"$STORAGE_ROOT\" \"$ROOTFS_VIEW/sdcard\"; then echo '[Chroot] /sdcard mounted'; else echo '[Chroot] WARNING: /sdcard mount failed'; fi",
-            "  echo '[Chroot] authorized /sdcard bind mounted'",
             "fi",
             "[ -x \"${d}ROOTFS_VIEW/usr/bin/env\" ] || { echo '[Chroot] rootfs /usr/bin/env is not executable' >&2; exit 126; }",
             "cd \"${d}ROOTFS_VIEW\"",
