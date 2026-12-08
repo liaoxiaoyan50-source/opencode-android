@@ -93,7 +93,7 @@ object NativeConsoleCommand {
     private const val CAP_SYS_ADMIN = 21
 
     internal fun buildChrootProbeCommand(probePath: String): String {
-        val d = "\\$"
+        val d = "\$"
         val quotedPath = shellQuote(probePath)
         return listOf(
             "PROBE_DIR=$quotedPath",
@@ -126,7 +126,7 @@ object NativeConsoleCommand {
             "echo __OPENCODE_MOUNT_NS_ERROR__=${d}MOUNT_NS_ERROR",
             "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
             "exit 0",
-        ).joinToString("\\n")
+        ).joinToString("\n")
     }
     fun buildProotCommand(
         nativeDir: String,
