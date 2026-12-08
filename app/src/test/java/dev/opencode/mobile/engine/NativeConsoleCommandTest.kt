@@ -63,12 +63,24 @@ class NativeConsoleCommandTest {
     }
 
     @Test
-    fun `root probe checks whether KernelSU already isolated the mount namespace`() {
+    fun `root probe checks only the root mount propagation record`() {
         val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
 
         assertTrue(probe.contains("/proc/self/ns/mnt"))
         assertTrue(probe.contains("/proc/1/ns/mnt"))
-        assertTrue(probe.contains("MOUNT_NS=existing"))
+        assertTrue(probe.contains("ROOT_MOUNT_LINE"))
+        assertTrue(probe.contains("awk"))
+        assertTrue(probe.contains("\\$5"))
+        assertFalse(probe.contains("grep -Eq '(^|[[:space:]])(shared|master|propagate_from):' /proc/self/mountinfo"))
+    }
+
+    @Test
+    fun `root probe must not use util-linux propagation syntax unsupported by Android Toybox`() {
+        val probe = NativeConsoleCommand.buildChrootProbeCommand("/data/local/tmp/opencode-probe")
+
+        assertFalse(probe.contains("mount --make-rprivate /"))
+        assertFalse(probe.contains("unshare -m"))
+        assertTrue(probe.contains("MOUNT_NS_ERROR"))
     }
 
     @Test
@@ -147,7 +159,7 @@ class NativeConsoleCommandTest {
 
         assertFalse(command[2].contains("unshare -m"))
         assertTrue(command[2].contains("/system/bin/sh -c"))
-        assertTrue(command[2].contains("mount --make-rprivate /"))
+        assertFalse(command[2].contains("mount --make-rprivate /"))
     }
 
     @Test
