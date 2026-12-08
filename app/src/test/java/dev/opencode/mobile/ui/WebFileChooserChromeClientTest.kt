@@ -72,7 +72,7 @@ class WebFileChooserChromeClientTest {
         val selected = Uri.parse("content://com.example.documents/document/two")
         client.onActivityResult(Activity.RESULT_OK, Intent().setData(selected))
 
-        assertEquals(0, previous.calls + 0 - 1) // The previous callback must not be delivered twice.
+        assertEquals(1, previous.calls) // The previous callback must not be delivered twice.
         assertEquals(1, current.calls)
         assertEquals(selected, current.value?.singleOrNull())
     }
