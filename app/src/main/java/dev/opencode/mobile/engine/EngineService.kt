@@ -388,8 +388,19 @@ class EngineService : Service() {
         // Prefer a real KernelSU Root Chroot for the official Web server. PRoot remains
         // the compatibility backend only when the device cannot prove UID 0 + private mounts.
         val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
+        if (rootCapabilities.isRoot && !rootCapabilities.available) {
+            return fail(
+                "KernelSU Root Chroot 不可用，已阻止降级到 PRoot",
+                rootCapabilities.statusMessage + "\n" +
+                    "检测到真实 UID 0，但无法建立并验证独立 mount namespace；为避免 Web Bash 再次以普通 Android UID 运行，本次启动已停止。",
+            )
+        }
         webUsesRootChroot = rootCapabilities.available
-        webRootChrootStatus = rootCapabilities.statusMessage
+        webRootChrootStatus = if (webUsesRootChroot) {
+            "KernelSU BusyBox unshare 已创建并通过独立 mount namespace、Root capabilities 和临时挂载验证。"
+        } else {
+            rootCapabilities.statusMessage
+        }
         if (webUsesRootChroot) {
             currentMode = ExecMode.DIRECT
             appendEngineNote(
