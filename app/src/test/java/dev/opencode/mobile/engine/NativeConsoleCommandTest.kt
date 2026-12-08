@@ -49,7 +49,7 @@ class NativeConsoleCommandTest {
             "__OPENCODE_MOUNT__=/system/bin/mount",
             "__OPENCODE_CHROOT__=/system/bin/chroot",
             "__OPENCODE_MOUNT_NS__=existing",
-        ).joinToString("\\n")
+        ).joinToString("\n")
 
         val capabilities = NativeConsoleCommand.parseChrootCapabilities(0, output)
 
