@@ -49,22 +49,23 @@ object NativeConsoleCommand {
 
     internal fun buildChrootProbeCommand(probePath: String): String {
         val quotedPath = shellQuote(probePath)
+        val d = "${'$'}"
         return listOf(
             "PROBE_DIR=$quotedPath",
-            "UNSHARE_PATH=\\$(command -v unshare 2>/dev/null || true)",
-            "MOUNT_PATH=\\$(command -v mount 2>/dev/null || true)",
-            "CHROOT_PATH=\\$(command -v chroot 2>/dev/null || true)",
-            "echo __OPENCODE_UID__=\\$(id -u)",
-            "echo __OPENCODE_UNSHARE__=\\$UNSHARE_PATH",
-            "echo __OPENCODE_MOUNT__=\\$MOUNT_PATH",
-            "echo __OPENCODE_CHROOT__=\\$CHROOT_PATH",
-            "mkdir -p \\\"\\$PROBE_DIR\\\" 2>/dev/null || true",
-            "if [ -n \\\"\\$UNSHARE_PATH\\\" ] && \\\"\\$UNSHARE_PATH\\\" -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs \\\"\\$1\\\" && umount \\\"\\$1\\\"' sh \\\"\\$PROBE_DIR\\\" >/dev/null 2>&1; then",
+            "UNSHARE_PATH=${d}(command -v unshare 2>/dev/null || true)",
+            "MOUNT_PATH=${d}(command -v mount 2>/dev/null || true)",
+            "CHROOT_PATH=${d}(command -v chroot 2>/dev/null || true)",
+            "echo __OPENCODE_UID__=${d}(id -u)",
+            "echo __OPENCODE_UNSHARE__=${d}UNSHARE_PATH",
+            "echo __OPENCODE_MOUNT__=${d}MOUNT_PATH",
+            "echo __OPENCODE_CHROOT__=${d}CHROOT_PATH",
+            "mkdir -p \"${d}PROBE_DIR\" 2>/dev/null || true",
+            "if [ -n \"${d}UNSHARE_PATH\" ] && \"${d}UNSHARE_PATH\" -m /system/bin/sh -c 'mount --make-rprivate / && mount -t tmpfs tmpfs \"${d}1\" && umount \"${d}1\"' sh \"${d}PROBE_DIR\" >/dev/null 2>&1; then",
             "  echo __OPENCODE_MOUNT_NS__=ok",
             "else",
             "  echo __OPENCODE_MOUNT_NS__=blocked",
             "fi",
-            "rmdir \\\"\\$PROBE_DIR\\\" 2>/dev/null || true",
+            "rmdir \"${d}PROBE_DIR\" 2>/dev/null || true",
         ).joinToString("\\n")
     }
     fun buildProotCommand(
