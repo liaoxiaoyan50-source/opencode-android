@@ -1,0 +1,175 @@
+package dev.opencode.mobile.engine
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+/**
+ * Owns one interactive Ubuntu console process. Closing this object always terminates the shell.
+ * Chroot mounts are made in the child mount namespace and are reclaimed when that process exits.
+ */
+class NativeConsoleSession private constructor(
+    private val process: Process,
+    scope: CoroutineScope,
+) {
+    val output = MutableStateFlow("正在连接 Ubuntu 控制台…\n")
+    val running = MutableStateFlow(true)
+
+    private val writeLock = Any()
+    private val sanitizer = AnsiOutputSanitizer()
+    private val readerJob = scope.launch(Dispatchers.IO) {
+        try {
+            InputStreamReader(process.inputStream, StandardCharsets.UTF_8).use { reader ->
+                val buffer = CharArray(2048)
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) appendOutput(sanitizer.accept(String(buffer, 0, count)))
+                }
+            }
+        } catch (error: Exception) {
+            if (process.isAlive) appendOutput("\n[读取终端输出失败：${error.message}]\n")
+        } finally {
+            val exitCode = runCatching { process.waitFor() }.getOrNull()
+            running.value = false
+            if (exitCode != null && exitCode != 0) {
+                appendOutput("\n[控制台进程退出，代码：$exitCode]\n")
+            } else {
+                appendOutput("\n[控制台已结束]\n")
+            }
+        }
+    }
+
+    fun sendLine(line: String) {
+        require(line.length <= MAX_INPUT_CHARS) { "单条命令不能超过 $MAX_INPUT_CHARS 个字符" }
+        synchronized(writeLock) {
+            check(process.isAlive) { "控制台进程已经退出" }
+            process.outputStream.apply {
+                write(line.toByteArray(StandardCharsets.UTF_8))
+                write('\n'.code)
+                flush()
+            }
+        }
+    }
+
+    fun sendControl(byte: Int) {
+        require(byte in 0..0xff)
+        synchronized(writeLock) {
+            if (!process.isAlive) return
+            process.outputStream.apply {
+                write(byte)
+                flush()
+            }
+        }
+    }
+
+    fun close() {
+        if (process.isAlive) {
+            process.destroy()
+            if (!runCatching { process.waitFor(800, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                process.destroyForcibly()
+            }
+        }
+        readerJob.cancel()
+        running.value = false
+    }
+
+    private fun appendOutput(chunk: String) {
+        if (chunk.isEmpty()) return
+        synchronized(output) {
+            output.value = (output.value + chunk).takeLast(MAX_OUTPUT_CHARS)
+        }
+    }
+
+    companion object {
+        private const val MAX_INPUT_CHARS = 8_192
+        private const val MAX_OUTPUT_CHARS = 64 * 1024
+
+        fun probeChrootCapabilities(timeoutSeconds: Long = 12): ChrootCapabilities {
+            val probe = "id -u; command -v unshare; command -v mount; command -v chroot"
+            val process = runCatching {
+                ProcessBuilder("su", "-c", probe)
+                    .redirectErrorStream(true)
+                    .start()
+            }.getOrNull() ?: return ChrootCapabilities(false, false, false, false)
+
+            return try {
+                if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    return ChrootCapabilities(false, false, false, false)
+                }
+                val output = process.inputStream.bufferedReader().use { it.readText() }
+                NativeConsoleCommand.parseChrootCapabilities(process.exitValue(), output)
+            } catch (_: Exception) {
+                process.destroyForcibly()
+                ChrootCapabilities(false, false, false, false)
+            }
+        }
+
+        fun start(
+            context: Context,
+            mode: NativeConsoleMode,
+            scope: CoroutineScope,
+        ): NativeConsoleSession {
+            val appContext = context.applicationContext
+            val rootfs = File(appContext.filesDir, "rootfs")
+            check(rootfs.isDirectory) {
+                "Ubuntu 尚未安装。请先在设置页启动一次本地引擎，完成 rootfs 安装。"
+            }
+            check(File(rootfs, "bin/bash").exists()) { "Ubuntu rootfs 缺少 /bin/bash" }
+            check(File(rootfs, "usr/bin/script").exists()) {
+                "Ubuntu rootfs 缺少 /usr/bin/script（util-linux），无法创建交互式伪终端。"
+            }
+
+            val workspace = File(appContext.getExternalFilesDir(null), "workspace")
+            val authDir = File(appContext.filesDir, "oc-auth")
+            check(workspace.isDirectory || workspace.mkdirs()) { "无法创建 workspace 目录" }
+            check(authDir.isDirectory || authDir.mkdirs()) { "无法创建 OpenCode 配置目录" }
+
+            val processBuilder = when (mode) {
+                NativeConsoleMode.PROOT -> {
+                    val nativeDir = appContext.applicationInfo.nativeLibraryDir
+                    val tmpDir = File(appContext.cacheDir, "proot")
+                    check(tmpDir.isDirectory || tmpDir.mkdirs()) { "无法创建 PRoot 临时目录" }
+                    val execMode = ExecCompat.detect(rootfs, nativeDir, appContext.filesDir)
+                    ProcessBuilder(
+                        NativeConsoleCommand.buildProotCommand(
+                            nativeDir = nativeDir,
+                            rootfs = rootfs.absolutePath,
+                            workspace = workspace.absolutePath,
+                            authDir = authDir.absolutePath,
+                            execMode = execMode,
+                        ),
+                    ).apply {
+                        environment().putAll(
+                            prootRuntimeEnvironment(nativeDir, tmpDir.absolutePath, execMode),
+                        )
+                    }
+                }
+                NativeConsoleMode.CHROOT -> {
+                    val capabilities = probeChrootCapabilities()
+                    check(capabilities.available) {
+                        "Chroot 不可用：需要 Root 授权，并且系统必须提供 unshare、mount、chroot。"
+                    }
+                    ProcessBuilder(
+                        NativeConsoleCommand.buildChrootCommand(
+                            rootfs = rootfs.absolutePath,
+                            workspace = workspace.absolutePath,
+                            authDir = authDir.absolutePath,
+                        ),
+                    )
+                }
+            }
+
+            val process = processBuilder.redirectErrorStream(true).start()
+            return NativeConsoleSession(process, scope)
+        }
+    }
+}
