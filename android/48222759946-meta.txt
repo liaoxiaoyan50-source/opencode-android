@@ -1,0 +1,22 @@
+OpenCode Android CI 失败日志元信息 (ci-logs 分支, orphan 覆盖式推送)
+run_id      : 48222759946
+run_number  : 427
+run_attempt : 1
+job         : job_android (job_android, ubuntu-24.04 x86_64)
+commit_sha  : ba6957a2e12d617f1ea1d75bef16f83debf6c15a
+event       : pull_request
+ref         : refs/pull/4/merge (type=branch, name=4/merge)
+oc_version  : 2.4.2
+ndk_root    : /usr/local/lib/android/sdk/ndk/30.0.16248370
+app_version : 1.0.0
+pushed_at   : 2026-12-09T03:43:40Z
+
+路径映射 (runner 工作区 /home/runner/work/opencode-android/opencode-android → 本分支 android/):
+  proot-build.log   → android/48222759946-proot-build.log (存在时)
+  qemu-build.log    → android/48222759946-qemu-build.log (存在时)
+  compile-check.log → android/48222759946-compile-check.log (存在时, PR3 新增)
+  unit-test.log     → android/48222759946-unit-test.log (存在时, PR10 新增)
+  gradle-build.log  → android/48222759946-gradle-build.log (存在时)
+
+说明: 本分支永远只保留最近一次失败 job 的日志 (force 覆盖语义)。
+gate 类 step (无 tee) 的失败详情走 ::error annotation (check-runs 匿名可读)。
