@@ -1320,7 +1320,7 @@ class EngineService : Service() {
 
     /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
-        runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
+        runCatching { prootTmpDir.deleteRecursivelyNoFollowLinks(); prootTmpDir.mkdirs() }
     }
 
     private fun killQuietly(p: Process?) {
