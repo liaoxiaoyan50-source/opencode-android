@@ -250,8 +250,10 @@ class EngineService : Service() {
 
     // 引擎状态流: Compose 层订阅渲染(会话页顶部状态卡)
     val state = MutableStateFlow<EngineState>(EngineState.Stopped)
-    // 引擎就绪句柄流: replay=1 保证 UI 任意时刻订阅都能拿到最近一次句柄(EngineHandle 为唯一对接句柄)
-    val handle = MutableSharedFlow<EngineHandle>(replay = 1, extraBufferCapacity = 1)
+    // 引擎就绪句柄流: replay=1 保证 UI 任意时刻订阅都能拿到最近一次句柄(EngineHandle 为唯一对接句柄)。
+    // 类型带 nullable: 引擎停止/启动失败时必须 emit null 收回句柄, 否则 UI 会继续用一个已死端口的
+    // baseUrl + 已轮换的旧口令去连, 表现为「WebView 一直转圈/一直 401」而没有任何提示。
+    val handle = MutableSharedFlow<EngineHandle?>(replay = 1, extraBufferCapacity = 1)
 
     // ——— 核心字段 ———
     private var engineProcess: Process? = null      // proot 子进程句柄
@@ -551,6 +553,8 @@ class EngineService : Service() {
                 proc.waitFor()                       // 常驻运行: 进程意外退出后落回失败处理
                 releaseWakeLock()
                 if (!currentCoroutineContext().isActive) return
+                // 进程已退出: 在守护重启之前先收回句柄, 避免 UI 在这段窗口内拿旧口令重连。
+                handle.tryEmit(null)
                 state.value = EngineState.Starting(mode, currentPort)
                 appendEngineNote("[${now()}] 引擎进程意外退出(exit=${runCatching { proc.exitValue() }.getOrDefault("?")}) → 守护重启")
             }
@@ -911,6 +915,8 @@ class EngineService : Service() {
         engineJob?.cancel()
         engineJob = null
         releaseWakeLock()
+        // 收回句柄: 引擎已停止, UI 不得继续持有指向已死端口的 baseUrl 与已失效口令。
+        handle.tryEmit(null)
         state.value = EngineState.Stopped
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
@@ -1030,6 +1036,8 @@ class EngineService : Service() {
     private fun fail(title: String, detail: String) {
         appendEngineNote("[${now()}] [FAILED] $title")
         runCatching { File(filesDir, "engine-diagnostics.txt").writeText(detail) }
+        // 收回句柄: 失败态下任何残留句柄都指向不可用服务, 留着只会让 UI 空转重连。
+        handle.tryEmit(null)
         state.value = EngineState.Failed(title, detail)
         notifyFailed(title)
         // [P1-4 修复] 原实现只 stopForeground 不 stopSelf, 服务降级为常驻 started service
