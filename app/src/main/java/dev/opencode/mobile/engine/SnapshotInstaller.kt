@@ -197,8 +197,27 @@ class SnapshotInstaller(
                 throw IllegalStateException("无法从 rootfs.old 恢复上一个可用快照")
             }
             restored = true
-        } else if (currentReady && dirs.old.exists() && !deleteTree(dirs.old)) {
-            throw IllegalStateException("快照已就绪，但无法清理过期 rootfs.old")
+        } else if (currentReady && dirs.old.exists()) {
+            // rootfs is already marked ready, so an obsolete backup is not required for
+            // recovery. Cleanup may be refused because the tree contains a nested mount,
+            // a protected entry, or a transient filesystem error. Never block engine boot
+            // or endanger the ready rootfs just because this best-effort cleanup failed.
+            val oldBackupRemoved = try {
+                deleteTree(dirs.old)
+            } catch (error: Exception) {
+                android.util.Log.w(
+                    "SnapshotInstaller",
+                    "清理过期 rootfs.old 时遇到异常；保留备份并在后续启动重试",
+                    error,
+                )
+                false
+            }
+            if (!oldBackupRemoved) {
+                android.util.Log.w(
+                    "SnapshotInstaller",
+                    "无法安全清理过期 rootfs.old；已保留旧备份，不影响当前快照启动",
+                )
+            }
         }
 
         if (tmpDir.exists() && !tmpDir.deleteRecursivelyNoFollowLinks()) {
