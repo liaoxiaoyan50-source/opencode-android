@@ -381,4 +381,29 @@ class SnapshotInstallerTest {
         )
     }
 
+
+    @Test
+    fun `rootfs backup cleanup must not follow shared storage symlinks`() = runTest {
+        val currentTar = makeTarGz(mapOf("marker" to "current"))
+        install({ ByteArrayInputStream(currentTar) }, manifestOf(currentTar, "v-current"))
+
+        // The engine creates rootfs/root/sdcard -> /sdcard. Model that link with
+        // an external directory so cleanup must remove only the link, never its target.
+        val sharedStorage = File(base.parentFile, "${base.name}-shared-storage").apply { mkdirs() }
+        val photo = File(sharedStorage, "photo.jpg").apply { writeText("KEEP-ME") }
+        val backupLink = File(base, "rootfs.old/root/sdcard")
+        backupLink.parentFile?.mkdirs()
+        Files.createSymbolicLink(backupLink.toPath(), sharedStorage.toPath())
+
+        try {
+            installer.recoverInterruptedInstall()
+            assertTrue(photo.isFile, "cleaning rootfs.old must not delete a photo reached through root/sdcard")
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            // Remove the link itself before test teardown; never recursively traverse it.
+            Files.deleteIfExists(backupLink.toPath())
+            sharedStorage.deleteRecursively()
+        }
+    }
+
 }
