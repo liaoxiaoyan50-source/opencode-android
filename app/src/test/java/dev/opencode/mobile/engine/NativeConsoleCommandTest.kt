@@ -305,6 +305,9 @@ class NativeConsoleCommandTest {
         assertTrue(script.contains("/proc/") && script.contains("/ns/mnt"))
         assertTrue(script.contains("ROOT_NS=") && script.contains("readlink /proc/1/ns/mnt"))
         assertTrue(script.contains("SHARED_MOUNTS"))
+        assertTrue(script.contains("ROOT_MOUNT_LINE="))
+        assertTrue(script.contains("ROOT_PRIVATE"))
+        assertTrue(script.contains("master:"))
         assertTrue(namespaceGuard >= 0 && namespaceGuard < firstMount)
     }
 
