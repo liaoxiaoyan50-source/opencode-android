@@ -7,12 +7,15 @@
 package dev.opencode.mobile.engine
 
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -66,4 +69,27 @@ class EngineServiceTest {
             "诊断 QEMU 重试须把 -strace 传给 qemu-user: ${cmd[iq + 1]}",
         )
     }
+
+    @Test
+    fun `proot startup removes legacy shared-storage symlink without deleting target files`() {
+        val context = RuntimeEnvironment.getApplication()
+        val rootfs = File(context.filesDir, "rootfs")
+        val sharedStorage = Files.createTempDirectory("opencode-shared-startup").toFile()
+        val photo = File(sharedStorage, "IMG_0001.jpg").apply { writeText("KEEP-ME") }
+        val alias = File(rootfs, "root/sdcard")
+        alias.parentFile?.mkdirs()
+        Files.createSymbolicLink(alias.toPath(), sharedStorage.toPath())
+
+        try {
+            service().buildProotCommand(ExecMode.DIRECT, 49377)
+            assertFalse(Files.isSymbolicLink(alias.toPath()), "startup must remove the legacy symlink itself")
+            assertTrue(photo.isFile, "removing the alias must not remove real shared-storage files")
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            Files.deleteIfExists(alias.toPath())
+            rootfs.deleteRecursively()
+            sharedStorage.deleteRecursively()
+        }
+    }
+
 }
