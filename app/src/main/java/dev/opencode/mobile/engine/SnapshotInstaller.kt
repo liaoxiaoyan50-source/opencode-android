@@ -127,6 +127,7 @@ class SnapshotInstaller(
     /** 目录锚点集合; 生产经 Context 次构造派生, 测试直接注入临时目录(无需 mock Android)。
      *  [public] 供测试读取锚点路径(如 metaFile); 生产代码不应使用。 */
     internal val dirs: Dirs,
+    private val deleteTree: (File) -> Boolean = File::deleteRecursivelyNoFollowLinks,
 ) {
     /**
      * [可测性重构 PR7] 目录锚点集中一处。
@@ -196,7 +197,7 @@ class SnapshotInstaller(
                 throw IllegalStateException("无法从 rootfs.old 恢复上一个可用快照")
             }
             restored = true
-        } else if (currentReady && dirs.old.exists() && !dirs.old.deleteRecursivelyNoFollowLinks()) {
+        } else if (currentReady && dirs.old.exists() && !deleteTree(dirs.old)) {
             throw IllegalStateException("快照已就绪，但无法清理过期 rootfs.old")
         }
 
