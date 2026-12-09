@@ -409,4 +409,4 @@ class NativeConsoleCommandTest {
         assertEquals("'a'\"'\"'b'", NativeConsoleCommand.shellQuote("a'b"))
     }
 }
-}
+
