@@ -406,4 +406,34 @@ class SnapshotInstallerTest {
         }
     }
 
+    @Test
+    fun `ready rootfs remains available when expired backup cannot be removed`() {
+        val rootfs = File(base, "rootfs").apply { mkdirs() }
+        File(rootfs, ".snapshot-meta.json").writeText(
+            """{"snapshotVersion":"v-current","state":"ready"}"""
+        )
+        File(rootfs, "marker").writeText("current")
+
+        val backup = File(base, "rootfs.old").apply { mkdirs() }
+        File(backup, "marker").writeText("backup")
+        var cleanupAttempted = false
+        val recoveryInstaller = SnapshotInstaller(
+            dirs = SnapshotInstaller.Dirs.fromFilesDir(base),
+            deleteTree = { target ->
+                if (target.absoluteFile.normalize() == backup.absoluteFile.normalize()) {
+                    cleanupAttempted = true
+                    false
+                } else {
+                    target.deleteRecursivelyNoFollowLinks()
+                }
+            },
+        )
+
+        assertTrue(!recoveryInstaller.recoverInterruptedInstall())
+        assertTrue(cleanupAttempted, "expired backup cleanup should be attempted")
+        assertEquals("v-current", recoveryInstaller.installedVersion())
+        assertEquals("current", File(rootfs, "marker").readText())
+        assertTrue(backup.isDirectory, "failed cleanup must preserve the old backup")
+    }
+
 }
