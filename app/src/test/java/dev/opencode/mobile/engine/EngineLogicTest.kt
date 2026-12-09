@@ -53,6 +53,7 @@ class EngineLogicTest {
                 prepareSharedStorageMountPoint(rootfs, "/storage/emulated/0"),
             )
             assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
         } finally {
             rootfs.deleteRecursively()
         }
@@ -66,10 +67,14 @@ class EngineLogicTest {
             assertFalse(java.io.File(rootfs, "sdcard").exists())
 
             assertEquals(
-                listOf("-b", "/storage/emulated/0:/sdcard"),
+                listOf(
+                    "-b", "/storage/emulated/0:/sdcard",
+                    "-b", "/storage/emulated/0:/root/sdcard",
+                ),
                 buildSharedStorageBindArguments(rootfs, "/storage/emulated/0"),
             )
             assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
         } finally {
             rootfs.deleteRecursively()
         }
