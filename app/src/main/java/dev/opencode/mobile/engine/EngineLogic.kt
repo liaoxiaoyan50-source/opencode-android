@@ -152,18 +152,43 @@ internal object SelfHeal {
  * deterministic for both PRoot and Chroot. Never create or expose it without granted access.
  */
 internal fun prepareSharedStorageMountPoint(rootfs: File, sharedStorageRoot: String?): String? {
-    if (sharedStorageRoot.isNullOrBlank()) return null
-    val mountPoint = File(rootfs, "sdcard")
-    check(mountPoint.isDirectory || (!mountPoint.exists() && mountPoint.mkdirs())) {
-        "无法创建 Ubuntu /sdcard 挂载点: ${mountPoint.absolutePath}"
+    // Older builds persisted root/sdcard -> /sdcard inside the app-owned rootfs.
+    // File.deleteRecursively() follows that symlink on Android and can erase real photos.
+    // Remove the link itself (never traverse it), including when shared-storage access is revoked.
+    val rootAlias = File(rootfs, "root/sdcard")
+    val rootAliasPath = rootAlias.toPath()
+    if (java.nio.file.Files.isSymbolicLink(rootAliasPath)) {
+        check(java.nio.file.Files.deleteIfExists(rootAliasPath)) {
+            "无法安全移除旧版 /root/sdcard 符号链接"
+        }
     }
-    return sharedStorageRoot
+
+    val source = sharedStorageRoot?.takeIf { it.isNotBlank() } ?: return null
+
+    fun ensureMountDirectory(directory: File, label: String) {
+        val path = directory.toPath()
+        if (java.nio.file.Files.isSymbolicLink(path)) {
+            check(java.nio.file.Files.deleteIfExists(path)) {
+                "无法安全移除冲突的 $label 符号链接"
+            }
+        }
+        check(directory.isDirectory || (!directory.exists() && directory.mkdirs())) {
+            "无法创建 Ubuntu $label 挂载点: ${directory.absolutePath}"
+        }
+    }
+
+    ensureMountDirectory(File(rootfs, "sdcard"), "/sdcard")
+    ensureMountDirectory(rootAlias, "/root/sdcard")
+    return source
 }
 
-/** Build the real PRoot bind arguments and ensure the guest target exists first. */
+/** Build explicit bind arguments for both guest paths; neither path is a persistent symlink. */
 internal fun buildSharedStorageBindArguments(rootfs: File, sharedStorageRoot: String?): List<String> {
     val source = prepareSharedStorageMountPoint(rootfs, sharedStorageRoot) ?: return emptyList()
-    return listOf("-b", "$source:/sdcard")
+    return listOf(
+        "-b", "$source:/sdcard",
+        "-b", "$source:/root/sdcard",
+    )
 }
 
 /**
