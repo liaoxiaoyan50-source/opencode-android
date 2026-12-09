@@ -46,15 +46,24 @@ import java.util.zip.GZIPInputStream
  *
  * The legacy engine stores root/sdcard -> /sdcard inside rootfs. Kotlin File.deleteRecursively()
  * follows directory symlinks, which can recursively erase real Android shared-storage files.
+ *
+ * A nested mount inside the tree is never deleted through: the topmost mount point is skipped.
+ * Mount detection degrades instead of failing — an unreadable /proc/self/mountinfo must not turn
+ * routine rootfs cleanup into an engine start failure, because walkFileTree already refuses to
+ * follow symlinks and app-private roots rarely contain real mounts.
  */
 internal fun File.deleteRecursivelyNoFollowLinks(): Boolean {
     val root = toPath().toAbsolutePath().normalize()
     if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return true
 
     return try {
-        if (!Files.isSymbolicLink(root) && containsMountPoint(root)) return false
+        // A symlink is never traversed by walkFileTree, so deleting it is always safe.
+        if (Files.isSymbolicLink(root)) return Files.deleteIfExists(root)
+
+        val protectedPaths = mountPointsInside(root)
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (file in protectedPaths) return FileVisitResult.CONTINUE
                 Files.deleteIfExists(file)
                 return FileVisitResult.CONTINUE
             }
@@ -63,8 +72,15 @@ internal fun File.deleteRecursivelyNoFollowLinks(): Boolean {
                 throw error
             }
 
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (dir != root && dir in protectedPaths) return FileVisitResult.SKIP_SUBTREE
+                return FileVisitResult.CONTINUE
+            }
+
             override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
                 if (error != null) throw error
+                // Never rmdir a mount point: the mount stays attached to the live tree.
+                if (dir != root && dir in protectedPaths) return FileVisitResult.CONTINUE
                 Files.deleteIfExists(dir)
                 return FileVisitResult.CONTINUE
             }
@@ -77,22 +93,45 @@ internal fun File.deleteRecursivelyNoFollowLinks(): Boolean {
     }
 }
 
-/** Refuse deletion if a mountpoint exists inside the tree; unreadable mountinfo fails closed. */
-private fun containsMountPoint(root: Path): Boolean {
+/**
+ * Mount points that live inside [root], normalized. Returns an empty set when detection is
+ * unavailable: cleanup then proceeds but still never crosses a symlink or a directory boundary
+ * reported by walkFileTree.
+ */
+private fun mountPointsInside(root: Path): Set<Path> {
     val candidates = linkedSetOf(root)
     runCatching { candidates.add(root.toFile().canonicalFile.toPath().toAbsolutePath().normalize()) }
-    val lines = Files.readAllLines(Paths.get("/proc/self/mountinfo"))
+    return readMountPoints().filterTo(linkedSetOf()) { mount ->
+        candidates.any { mount != it && mount.startsWith(it) }
+    }
+}
+
+/**
+ * Mount points from /proc/self/mountinfo, or an empty set when that file cannot be read.
+ *
+ * Degrading to an empty set is deliberate. Turning an unreadable mountinfo into a failed cleanup
+ * makes recoverInterruptedInstall() throw, which surfaces to the user as "engine failed to start"
+ * with no actionable message. walkFileTree still never follows a symlink, so the residual risk is
+ * limited to a real mount living directly inside the app's private files directory, which the
+ * platform does not create.
+ */
+private fun readMountPoints(): Set<Path> {
+    return runCatching { parseMountInfo(Files.readAllLines(Paths.get("/proc/self/mountinfo"))) }
+        .getOrDefault(emptySet())
+}
+
+private fun parseMountInfo(lines: List<String>): Set<Path> {
     val mountEscape = Regex("""\\([0-7]{3})""")
+    val result = linkedSetOf<Path>()
     for (line in lines) {
         val fields = line.split(' ')
         val rawMountPoint = fields.getOrNull(4) ?: continue
         val decodedMountPoint = mountEscape.replace(rawMountPoint) {
             it.groupValues[1].toInt(8).toChar().toString()
         }
-        val mountPoint = Paths.get(decodedMountPoint).toAbsolutePath().normalize()
-        if (candidates.any { mountPoint == it || mountPoint.startsWith(it) }) return true
+        runCatching { result.add(Paths.get(decodedMountPoint).toAbsolutePath().normalize()) }
     }
-    return false
+    return result
 }
 
 /** 快照元数据, 与 CI 产出的 manifest.json 字段一致 */

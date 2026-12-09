@@ -7,6 +7,8 @@
  */
 package dev.opencode.mobile.engine
 
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -166,5 +168,97 @@ class EngineLogicTest {
         assertFalse(isBlockedByMinAppVersion("1.5.0", nonBlocking), "已满足 → 放行")
         assertFalse(isBlockedByMinAppVersion("1.5.0", empty), "minAppVersion 空 → 不阻断")
         assertFalse(isBlockedByMinAppVersion("1.5.0", null), "无 manifest → 不阻断")
+    }
+
+    // ── prepareSharedStorageBindings ────────────────────────────────
+
+    private fun tempDir(prefix: String): File =
+        Files.createTempDirectory(prefix).toFile()
+
+    @Test
+    fun `legacy root sdcard symlink is removed even without storage permission`() {
+        val rootfs = tempDir("rootfs-nogrant")
+        val shared = tempDir("shared-nogrant")
+        val photo = File(shared, "IMG_0001.jpg").apply { writeText("KEEP-ME") }
+        val alias = File(rootfs, "root/sdcard")
+        alias.parentFile!!.mkdirs()
+        Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            val result = prepareSharedStorageBindings(rootfs, shared, granted = false)
+
+            assertFalse(isStraySymlink(alias), "遗留符号链接必须被移除, 与是否授权无关")
+            assertTrue(photo.isFile, "移除链接不得影响真实共享存储文件")
+            assertEquals("KEEP-ME", photo.readText())
+            assertTrue(!result.mounted, "未授权时不得产出任何 -b 参数")
+            assertTrue(result.warnings.isEmpty(), "常规清理不应产生告警: ${result.warnings}")
+        } finally {
+            rootfs.deleteRecursively(); shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `authorized storage mounts both guest paths as directories`() {
+        val rootfs = tempDir("rootfs-granted")
+        val shared = tempDir("shared-granted")
+        File(rootfs, "root").mkdirs()
+        try {
+            val result = prepareSharedStorageBindings(rootfs, shared, granted = true)
+
+            assertTrue(result.mounted, "已授权必须产出 -b 参数")
+            assertEquals(
+                listOf(
+                    "-b", "${shared.absolutePath}:/sdcard",
+                    "-b", "${shared.absolutePath}:/root/sdcard",
+                ),
+                result.arguments,
+                "两个 guest 路径都要绑定到同一共享存储根",
+            )
+            assertTrue(File(rootfs, "sdcard").isDirectory, "/sdcard 挂载点须是真实目录")
+            assertTrue(File(rootfs, "root/sdcard").isDirectory, "/root/sdcard 挂载点须是真实目录")
+            assertFalse(
+                isStraySymlink(File(rootfs, "root/sdcard")),
+                "挂载点不得是符号链接 —— 这正是旧版数据丢失的根因",
+            )
+            assertTrue(result.warnings.isEmpty(), "正常准备不应产生告警: ${result.warnings}")
+        } finally {
+            rootfs.deleteRecursively(); shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `unavailable storage root degrades to no bind instead of failing`() {
+        val rootfs = tempDir("rootfs-missing")
+        File(rootfs, "root").mkdirs()
+        val missingStorage = File(rootfs, "definitely-not-here")
+        try {
+            val result = prepareSharedStorageBindings(rootfs, missingStorage, granted = true)
+
+            assertTrue(!result.mounted, "存储根不可用时不得产出 -b 参数")
+            assertTrue(
+                result.warnings.any { it.contains("共享存储根目录不可用") },
+                "必须留下可诊断的告警: ${result.warnings}",
+            )
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stray symlink removal is idempotent`() {
+        val rootfs = tempDir("rootfs-idempotent")
+        val shared = tempDir("shared-idempotent")
+        val alias = File(rootfs, "root/sdcard")
+        alias.parentFile!!.mkdirs()
+        Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            val first = prepareSharedStorageBindings(rootfs, shared, granted = false)
+            val second = prepareSharedStorageBindings(rootfs, shared, granted = false)
+
+            assertFalse(isStraySymlink(alias), "第一次调用后链接已不在")
+            assertTrue(first.warnings.isEmpty() && second.warnings.isEmpty(),
+                "重复清理不得报错(启动会反复调用): ${first.warnings} / ${second.warnings}")
+        } finally {
+            rootfs.deleteRecursively(); shared.deleteRecursively()
+        }
     }
 }

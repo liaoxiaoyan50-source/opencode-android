@@ -710,36 +710,15 @@ class EngineService : Service() {
             "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
-        // Remove the legacy persistent symlink safely on every startup. It pointed from
-        // app-private rootfs into real shared storage and made recursive rootfs cleanup destructive.
-        val rootStorageAlias = File(rootfs, "root/sdcard")
-        val rootStorageAliasPath = rootStorageAlias.toPath()
-        if (java.nio.file.Files.isSymbolicLink(rootStorageAliasPath)) {
-            check(java.nio.file.Files.deleteIfExists(rootStorageAliasPath)) {
-                "无法安全移除旧版 /root/sdcard 符号链接"
-            }
-        }
-        if (sharedStorageGranted) {
-            val sdcardMountPoint = File(rootfs, "sdcard")
-            val sdcardPath = sdcardMountPoint.toPath()
-            if (java.nio.file.Files.isSymbolicLink(sdcardPath)) {
-                check(java.nio.file.Files.deleteIfExists(sdcardPath)) {
-                    "无法安全移除冲突的 /sdcard 符号链接"
-                }
-            }
-            check(sdcardMountPoint.isDirectory ||
-                (!sdcardMountPoint.exists() && sdcardMountPoint.mkdirs())) {
-                "无法创建 Ubuntu /sdcard 挂载点: ${sdcardMountPoint.absolutePath}"
-            }
-            check(rootStorageAlias.isDirectory ||
-                (!rootStorageAlias.exists() && rootStorageAlias.mkdirs())) {
-                "无法创建 Ubuntu /root/sdcard 挂载点: ${rootStorageAlias.absolutePath}"
-            }
-            binds.addAll(listOf(
-                "-b", "${storageRoot.absolutePath}:/sdcard",
-                "-b", "${storageRoot.absolutePath}:/root/sdcard",
-            ))
-        }
+        // 共享存储挂载点准备(含遗留 /root/sdcard 符号链接清理): 逻辑抽到 EngineLogic 以便纯 JVM 单测。
+        // 失败只记诊断, 绝不阻断启动 —— 否则「相册权限没给对」会表现成「App 打不开」。
+        val storageBindings = prepareSharedStorageBindings(
+            rootfs = rootfs,
+            storageRoot = storageRoot,
+            granted = sharedStorageGranted,
+        )
+        storageBindings.warnings.forEach { appendEngineNote("[${now()}] [storage] $it") }
+        binds.addAll(storageBindings.arguments)
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
