@@ -82,7 +82,7 @@ internal fun File.deleteRecursivelyNoFollowLinks(): Boolean {
 /** Fail closed if /proc shows a mountpoint at or below the directory being removed. */
 private fun containsMountPoint(root: Path): Boolean {
     val candidates = linkedSetOf(root)
-    runCatching { candidates += root.toFile().canonicalFile.toPath().toAbsolutePath().normalize() }
+    runCatching { candidates.add(root.toFile().canonicalFile.toPath().toAbsolutePath().normalize()) }
 
     // If mountinfo cannot be read, do not recursively delete an unknown tree.
     val lines = Files.readAllLines(Paths.get("/proc/self/mountinfo"))
