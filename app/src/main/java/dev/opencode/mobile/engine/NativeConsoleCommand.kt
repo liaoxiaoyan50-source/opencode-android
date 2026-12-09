@@ -179,7 +179,10 @@ object NativeConsoleCommand {
             "-b", "$authDir:/root/.config/opencode",
         )
         if (!sharedStorageRoot.isNullOrBlank()) {
-            command += listOf("-b", "$sharedStorageRoot:/sdcard")
+            command += listOf(
+                "-b", "$sharedStorageRoot:/sdcard",
+                "-b", "$sharedStorageRoot:/root/sdcard",
+            )
         }
         command += listOf(
             "/usr/bin/env", "-i",
@@ -234,7 +237,7 @@ object NativeConsoleCommand {
             "mount \"${d}ROOTFS\" /mnt/rootfs",
             "mount -o remount,bind,exec /mnt/rootfs",
             "ROOTFS_VIEW=/mnt/rootfs",
-            "mkdir -p \"${d}ROOTFS_VIEW/dev\" \"${d}ROOTFS_VIEW/proc\" \"${d}ROOTFS_VIEW/sys\" \"${d}ROOTFS_VIEW/workspace\" \"${d}ROOTFS_VIEW/sdcard\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
+            "mkdir -p \"${d}ROOTFS_VIEW/dev\" \"${d}ROOTFS_VIEW/proc\" \"${d}ROOTFS_VIEW/sys\" \"${d}ROOTFS_VIEW/workspace\" \"${d}ROOTFS_VIEW/sdcard\" \"${d}ROOTFS_VIEW/root/sdcard\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "# Android Toybox auto-detects directory-to-directory bind mounts.",
             "# Binding /dev/null onto a regular file makes Toybox try a loop device.",
             "mount /dev \"${d}ROOTFS_VIEW/dev\"",
@@ -243,7 +246,9 @@ object NativeConsoleCommand {
             "mount \"${d}WORKSPACE\" \"${d}ROOTFS_VIEW/workspace\"",
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
             "if [ -n \"${d}STORAGE_ROOT\" ] && [ -d \"${d}STORAGE_ROOT\" ]; then",
-            "  if mount \"${d}STORAGE_ROOT\" \"${d}ROOTFS_VIEW/sdcard\"; then echo '[Chroot] /sdcard 已挂载'; else echo '[Chroot] 警告：/sdcard 挂载失败'; fi",
+            "  if mount \"${d}STORAGE_ROOT\" \"${d}ROOTFS_VIEW/sdcard\"; then",
+            "    if mount \"${d}STORAGE_ROOT\" \"${d}ROOTFS_VIEW/root/sdcard\"; then echo '[Chroot] /sdcard 与 /root/sdcard 已挂载'; else echo '[Chroot] ERROR: /root/sdcard 挂载失败'; exit 126; fi",
+            "  else echo '[Chroot] ERROR: /sdcard 挂载失败'; exit 126; fi",
             "fi",
             "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color /usr/bin/script -qefc $scriptCommand /dev/null",
         ).joinToString("\n")
