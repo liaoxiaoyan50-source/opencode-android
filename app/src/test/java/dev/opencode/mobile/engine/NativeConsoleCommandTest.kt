@@ -345,8 +345,134 @@ class NativeConsoleCommandTest {
         assertTrue(script.contains("ROOTFS_VIEW=/mnt/rootfs"))
         assertTrue(script.contains("mount /dev \"${'$'}ROOTFS_VIEW/dev\""))
         assertFalse(script.contains("mount -t devpts"))
-        assertTrue(script.contains("mount -t proc"))
-        assertTrue(script.contains("exec chroot \"${'$'}ROOTFS_VIEW\""))
+        assertTrue(script.contains("mount -t proc -o ro,nosuid,nodev,noexec"))
+        val enterRootfs = script.indexOf("cd \"${'
+        assertTrue(script.contains("/usr/bin/script -qefc"))
+        assertTrue(script.contains("work space"))
+        assertFalse(script.contains("mount -o remount,bind,exec \"${'$'}ROOTFS\""))
+    }
+
+    @Test
+    fun `proot console maps shared storage only when an authorized root is provided`() {
+        val withoutStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+        )
+        val withStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertFalse(withoutStorage.contains("/storage/emulated/0:/sdcard"))
+        assertTrue(withStorage.containsAll(listOf("-b", "/storage/emulated/0:/sdcard", "-b", "/storage/emulated/0:/root/sdcard")))
+    }
+
+    @Test
+    fun `chroot console mounts the authorized shared-storage directory`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertTrue(command[2].contains("/storage/emulated/0"))
+        assertTrue(command[2].contains("/sdcard"))
+        assertTrue(command[2].contains("/root/sdcard"))
+    }
+
+    @Test
+    fun `chroot console does not expose shared storage without an authorized root`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertFalse(command[2].contains("/storage/emulated/0"))
+    }
+
+    @Test
+    fun `shell quoting prevents paths from escaping command arguments`() {
+        assertEquals("'a'\"'\"'b'", NativeConsoleCommand.shellQuote("a'b"))
+    }
+}
+}ROOTFS_VIEW\"")
+        val chrootExec = script.indexOf("exec chroot \"${'
+        assertTrue(script.contains("/usr/bin/script -qefc"))
+        assertTrue(script.contains("work space"))
+        assertFalse(script.contains("mount -o remount,bind,exec \"${'$'}ROOTFS\""))
+    }
+
+    @Test
+    fun `proot console maps shared storage only when an authorized root is provided`() {
+        val withoutStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+        )
+        val withStorage = NativeConsoleCommand.buildProotCommand(
+            nativeDir = "/native",
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            execMode = ExecMode.DIRECT,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertFalse(withoutStorage.contains("/storage/emulated/0:/sdcard"))
+        assertTrue(withStorage.containsAll(listOf("-b", "/storage/emulated/0:/sdcard", "-b", "/storage/emulated/0:/root/sdcard")))
+    }
+
+    @Test
+    fun `chroot console mounts the authorized shared-storage directory`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+            sharedStorageRoot = "/storage/emulated/0",
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertTrue(command[2].contains("/storage/emulated/0"))
+        assertTrue(command[2].contains("/sdcard"))
+        assertTrue(command[2].contains("/root/sdcard"))
+    }
+
+    @Test
+    fun `chroot console does not expose shared storage without an authorized root`() {
+        val command = NativeConsoleCommand.buildChrootCommand(
+            rootfs = "/rootfs",
+            workspace = "/workspace",
+            authDir = "/auth",
+            useExistingPrivateMountNamespace = true,
+        )
+
+        assertTrue(command[2].contains("STORAGE_ROOT="))
+        assertFalse(command[2].contains("/storage/emulated/0"))
+    }
+
+    @Test
+    fun `shell quoting prevents paths from escaping command arguments`() {
+        assertEquals("'a'\"'\"'b'", NativeConsoleCommand.shellQuote("a'b"))
+    }
+}
+}ROOTFS_VIEW\"")
+        assertTrue(enterRootfs >= 0 && enterRootfs < chrootExec)
         assertTrue(script.contains("/usr/bin/script -qefc"))
         assertTrue(script.contains("work space"))
         assertFalse(script.contains("mount -o remount,bind,exec \"${'$'}ROOTFS\""))
