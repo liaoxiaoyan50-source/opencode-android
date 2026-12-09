@@ -739,15 +739,6 @@ class EngineService : Service() {
 
         val sharedStorageRoot = resolveSharedStorageRoot()
         prepareSharedStorageMountPoint(rootfs, sharedStorageRoot)
-        if (sharedStorageRoot != null) {
-            // Preserve the same guest convenience path as the PRoot backend.
-            runCatching {
-                val link = File(rootfs, "root/sdcard")
-                link.parentFile?.mkdirs()
-                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
-            }
-        }
         val launch = WebChrootCommand.buildServerCommand(
             rootfs = rootfs.absolutePath,
             workspace = workspaceDir.absolutePath,
@@ -881,15 +872,6 @@ class EngineService : Service() {
         // Shared Android storage is mounted only when the user granted the system access permission.
         val sharedStorageRoot = resolveSharedStorageRoot()
         binds.addAll(buildSharedStorageBindArguments(rootfs, sharedStorageRoot))
-        if (sharedStorageRoot != null) {
-            // Create guest convenience link /root/sdcard -> /sdcard.
-            runCatching {
-                val link = File(rootfs, "root/sdcard")
-                link.parentFile?.mkdirs()
-                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
-            }
-        }
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
