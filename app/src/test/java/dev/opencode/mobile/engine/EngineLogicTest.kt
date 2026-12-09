@@ -75,6 +75,66 @@ class EngineLogicTest {
         }
     }
 
+
+    @Test
+    fun `legacy root sdcard symlink is replaced by a directory without touching shared files`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-link").toFile()
+        val shared = java.nio.file.Files.createTempDirectory("opencode-shared-link").toFile()
+        val photo = java.io.File(shared, "photo.jpg").apply { writeText("KEEP-ME") }
+        val alias = java.io.File(rootfs, "root/sdcard")
+        alias.parentFile?.mkdirs()
+        java.nio.file.Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            assertEquals(shared.absolutePath, prepareSharedStorageMountPoint(rootfs, shared.absolutePath))
+            assertFalse(java.nio.file.Files.isSymbolicLink(alias.toPath()))
+            assertTrue(alias.isDirectory)
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            java.nio.file.Files.deleteIfExists(alias.toPath())
+            rootfs.deleteRecursively()
+            shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `legacy root sdcard symlink is removed even when shared storage is not authorized`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-no-storage").toFile()
+        val shared = java.nio.file.Files.createTempDirectory("opencode-shared-no-storage").toFile()
+        val photo = java.io.File(shared, "photo.jpg").apply { writeText("KEEP-ME") }
+        val alias = java.io.File(rootfs, "root/sdcard")
+        alias.parentFile?.mkdirs()
+        java.nio.file.Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            assertNull(prepareSharedStorageMountPoint(rootfs, null))
+            assertFalse(java.nio.file.Files.isSymbolicLink(alias.toPath()))
+            assertTrue(photo.isFile)
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            java.nio.file.Files.deleteIfExists(alias.toPath())
+            rootfs.deleteRecursively()
+            shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sharedStorageBindArgumentsExposeBothGuestPathsWithoutPersistentSymlinks() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-bind-alias").toFile()
+        try {
+            assertEquals(
+                listOf(
+                    "-b", "/storage/emulated/0:/sdcard",
+                    "-b", "/storage/emulated/0:/root/sdcard",
+                ),
+                buildSharedStorageBindArguments(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
+            assertFalse(java.nio.file.Files.isSymbolicLink(java.io.File(rootfs, "root/sdcard").toPath()))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
     @Test
     fun ptySocketBaseStaysWithinSockaddrUnixPathLength() {
         val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-pty").toFile()
