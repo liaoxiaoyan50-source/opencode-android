@@ -710,15 +710,24 @@ class EngineService : Service() {
             "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
-        if (sharedStorageGranted) {
-            binds.addAll(listOf("-b", "${storageRoot.absolutePath}:/sdcard"))
-            // Create guest convenience link /root/sdcard -> /sdcard.
-            runCatching {
-                val link = File(rootfs, "root/sdcard")
-                link.parentFile?.mkdirs()
-                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
+        // Remove the legacy persistent symlink safely on every startup. It pointed from
+        // app-private rootfs into real shared storage and made recursive rootfs cleanup destructive.
+        val rootStorageAlias = File(rootfs, "root/sdcard")
+        val rootStorageAliasPath = rootStorageAlias.toPath()
+        if (java.nio.file.Files.isSymbolicLink(rootStorageAliasPath)) {
+            check(java.nio.file.Files.deleteIfExists(rootStorageAliasPath)) {
+                "无法安全移除旧版 /root/sdcard 符号链接"
             }
+        }
+        if (sharedStorageGranted) {
+            check(rootStorageAlias.isDirectory ||
+                (!rootStorageAlias.exists() && rootStorageAlias.mkdirs())) {
+                "无法创建 Ubuntu /root/sdcard 挂载点: ${rootStorageAlias.absolutePath}"
+            }
+            binds.addAll(listOf(
+                "-b", "${storageRoot.absolutePath}:/sdcard",
+                "-b", "${storageRoot.absolutePath}:/root/sdcard",
+            ))
         }
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
@@ -1126,7 +1135,7 @@ class EngineService : Service() {
 
     /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
-        runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
+        runCatching { prootTmpDir.deleteRecursivelyNoFollowLinks(); prootTmpDir.mkdirs() }
     }
 
     private fun killQuietly(p: Process?) {
