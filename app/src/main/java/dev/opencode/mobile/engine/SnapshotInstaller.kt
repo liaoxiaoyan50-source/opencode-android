@@ -30,8 +30,109 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.utils.IOUtils
 import java.io.File
 import java.io.InputStream
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.Paths
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
+
+/**
+ * Delete an app-owned directory tree without following symlinks or crossing nested mounts.
+ *
+ * The legacy engine stores root/sdcard -> /sdcard inside rootfs. Kotlin File.deleteRecursively()
+ * follows directory symlinks, which can recursively erase real Android shared-storage files.
+ *
+ * A nested mount inside the tree is never deleted through: the topmost mount point is skipped.
+ * Mount detection degrades instead of failing — an unreadable /proc/self/mountinfo must not turn
+ * routine rootfs cleanup into an engine start failure, because walkFileTree already refuses to
+ * follow symlinks and app-private roots rarely contain real mounts.
+ */
+internal fun File.deleteRecursivelyNoFollowLinks(): Boolean {
+    val root = toPath().toAbsolutePath().normalize()
+    if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return true
+
+    return try {
+        // A symlink is never traversed by walkFileTree, so deleting it is always safe.
+        if (Files.isSymbolicLink(root)) return Files.deleteIfExists(root)
+
+        val protectedPaths = mountPointsInside(root)
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (file in protectedPaths) return FileVisitResult.CONTINUE
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, error: IOException): FileVisitResult {
+                throw error
+            }
+
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (dir != root && dir in protectedPaths) return FileVisitResult.SKIP_SUBTREE
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
+                if (error != null) throw error
+                // Never rmdir a mount point: the mount stays attached to the live tree.
+                if (dir != root && dir in protectedPaths) return FileVisitResult.CONTINUE
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
+/**
+ * Mount points that live inside [root], normalized. Returns an empty set when detection is
+ * unavailable: cleanup then proceeds but still never crosses a symlink or a directory boundary
+ * reported by walkFileTree.
+ */
+private fun mountPointsInside(root: Path): Set<Path> {
+    val candidates = linkedSetOf(root)
+    runCatching { candidates.add(root.toFile().canonicalFile.toPath().toAbsolutePath().normalize()) }
+    return readMountPoints().filterTo(linkedSetOf()) { mount ->
+        candidates.any { mount != it && mount.startsWith(it) }
+    }
+}
+
+/**
+ * Mount points from /proc/self/mountinfo, or an empty set when that file cannot be read.
+ *
+ * Degrading to an empty set is deliberate. Turning an unreadable mountinfo into a failed cleanup
+ * makes recoverInterruptedInstall() throw, which surfaces to the user as "engine failed to start"
+ * with no actionable message. walkFileTree still never follows a symlink, so the residual risk is
+ * limited to a real mount living directly inside the app's private files directory, which the
+ * platform does not create.
+ */
+private fun readMountPoints(): Set<Path> {
+    return runCatching { parseMountInfo(Files.readAllLines(Paths.get("/proc/self/mountinfo"))) }
+        .getOrDefault(emptySet())
+}
+
+private fun parseMountInfo(lines: List<String>): Set<Path> {
+    val mountEscape = Regex("""\\([0-7]{3})""")
+    val result = linkedSetOf<Path>()
+    for (line in lines) {
+        val fields = line.split(' ')
+        val rawMountPoint = fields.getOrNull(4) ?: continue
+        val decodedMountPoint = mountEscape.replace(rawMountPoint) {
+            it.groupValues[1].toInt(8).toChar().toString()
+        }
+        runCatching { result.add(Paths.get(decodedMountPoint).toAbsolutePath().normalize()) }
+    }
+    return result
+}
 
 /** 快照元数据, 与 CI 产出的 manifest.json 字段一致 */
 data class SnapshotManifest(
@@ -123,18 +224,18 @@ class SnapshotInstaller(
         var restored = false
 
         if (!currentReady && backupReady) {
-            if (rootfsDir.exists() && !rootfsDir.deleteRecursively()) {
+            if (rootfsDir.exists() && !rootfsDir.deleteRecursivelyNoFollowLinks()) {
                 throw IllegalStateException("无法移除中断安装留下的无效 rootfs")
             }
             if (!dirs.old.renameTo(rootfsDir)) {
                 throw IllegalStateException("无法从 rootfs.old 恢复上一个可用快照")
             }
             restored = true
-        } else if (currentReady && dirs.old.exists() && !dirs.old.deleteRecursively()) {
+        } else if (currentReady && dirs.old.exists() && !dirs.old.deleteRecursivelyNoFollowLinks()) {
             throw IllegalStateException("快照已就绪，但无法清理过期 rootfs.old")
         }
 
-        if (tmpDir.exists() && !tmpDir.deleteRecursively()) {
+        if (tmpDir.exists() && !tmpDir.deleteRecursivelyNoFollowLinks()) {
             throw IllegalStateException("无法清理未完成的 rootfs.tmp 暂存目录")
         }
         return restored
@@ -156,7 +257,7 @@ class SnapshotInstaller(
     ): Unit = withContext(Dispatchers.IO) {
         // Recover a prior interrupted directory swap before deciding whether user data can migrate.
         recoverInterruptedInstall()
-        if (rootfsDir.exists() && installedVersion() == null && !rootfsDir.deleteRecursively()) {
+        if (rootfsDir.exists() && installedVersion() == null && !rootfsDir.deleteRecursivelyNoFollowLinks()) {
             throw IllegalStateException("无法清理未完成的 rootfs")
         }
 
@@ -268,7 +369,7 @@ class SnapshotInstaller(
             // [5] Atomic directory replacement. Keep rootfs.old until the new rootfs has
             // been moved into place and its ready marker has been verified.
             val oldDir = dirs.old
-            if (oldDir.exists() && !oldDir.deleteRecursively()) {
+            if (oldDir.exists() && !oldDir.deleteRecursivelyNoFollowLinks()) {
                 throw IllegalStateException("无法清理上次快照备份: ${oldDir.absolutePath}")
             }
             if (rootfsDir.exists() && !rootfsDir.renameTo(oldDir)) {
@@ -289,13 +390,13 @@ class SnapshotInstaller(
             committed = true
 
             // A failure to remove the old copy is retried by recoverInterruptedInstall on next boot.
-            runCatching { oldDir.deleteRecursively() }
+            runCatching { oldDir.deleteRecursivelyNoFollowLinks() }
             onProgress(InstallProgress.Done(manifest?.snapshotVersion ?: "unknown"))
         } finally {
             // Also runs for coroutine cancellation, extraction failures and beforeCommit failures.
             // If the final rename already succeeded tmpDir no longer exists.
             if (!committed && tmpDir.exists()) {
-                runCatching { tmpDir.deleteRecursively() }
+                runCatching { tmpDir.deleteRecursivelyNoFollowLinks() }
             }
         }
     }

@@ -710,16 +710,15 @@ class EngineService : Service() {
             "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
-        if (sharedStorageGranted) {
-            binds.addAll(listOf("-b", "${storageRoot.absolutePath}:/sdcard"))
-            // Create guest convenience link /root/sdcard -> /sdcard.
-            runCatching {
-                val link = File(rootfs, "root/sdcard")
-                link.parentFile?.mkdirs()
-                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
-            }
-        }
+        // 共享存储挂载点准备(含遗留 /root/sdcard 符号链接清理): 逻辑抽到 EngineLogic 以便纯 JVM 单测。
+        // 失败只记诊断, 绝不阻断启动 —— 否则「相册权限没给对」会表现成「App 打不开」。
+        val storageBindings = prepareSharedStorageBindings(
+            rootfs = rootfs,
+            storageRoot = storageRoot,
+            granted = sharedStorageGranted,
+        )
+        storageBindings.warnings.forEach { appendEngineNote("[${now()}] [storage] $it") }
+        binds.addAll(storageBindings.arguments)
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
@@ -1126,7 +1125,7 @@ class EngineService : Service() {
 
     /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
-        runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
+        runCatching { prootTmpDir.deleteRecursivelyNoFollowLinks(); prootTmpDir.mkdirs() }
     }
 
     private fun killQuietly(p: Process?) {
