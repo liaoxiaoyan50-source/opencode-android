@@ -720,6 +720,17 @@ class EngineService : Service() {
             }
         }
         if (sharedStorageGranted) {
+            val sdcardMountPoint = File(rootfs, "sdcard")
+            val sdcardPath = sdcardMountPoint.toPath()
+            if (java.nio.file.Files.isSymbolicLink(sdcardPath)) {
+                check(java.nio.file.Files.deleteIfExists(sdcardPath)) {
+                    "无法安全移除冲突的 /sdcard 符号链接"
+                }
+            }
+            check(sdcardMountPoint.isDirectory ||
+                (!sdcardMountPoint.exists() && sdcardMountPoint.mkdirs())) {
+                "无法创建 Ubuntu /sdcard 挂载点: ${sdcardMountPoint.absolutePath}"
+            }
             check(rootStorageAlias.isDirectory ||
                 (!rootStorageAlias.exists() && rootStorageAlias.mkdirs())) {
                 "无法创建 Ubuntu /root/sdcard 挂载点: ${rootStorageAlias.absolutePath}"
