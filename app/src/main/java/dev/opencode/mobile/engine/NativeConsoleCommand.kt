@@ -244,7 +244,7 @@ object NativeConsoleCommand {
             "# Android Toybox auto-detects directory-to-directory bind mounts.",
             "# Binding /dev/null onto a regular file makes Toybox try a loop device.",
             "mount /dev \"${d}ROOTFS_VIEW/dev\"",
-            "mount -t proc -o nosuid,nodev,noexec proc \"${d}ROOTFS_VIEW/proc\"",
+            "mount -t proc -o ro,nosuid,nodev,noexec proc \"${d}ROOTFS_VIEW/proc\"",
             "mount -t sysfs -o ro,nosuid,nodev,noexec sysfs \"${d}ROOTFS_VIEW/sys\" 2>/dev/null || true",
             "mount \"${d}WORKSPACE\" \"${d}ROOTFS_VIEW/workspace\"",
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
@@ -253,6 +253,7 @@ object NativeConsoleCommand {
             "    if mount \"${d}STORAGE_ROOT\" \"${d}ROOTFS_VIEW/root/sdcard\"; then echo '[Chroot] /sdcard 与 /root/sdcard 已挂载'; else echo '[Chroot] ERROR: /root/sdcard 挂载失败'; exit 126; fi",
             "  else echo '[Chroot] ERROR: /sdcard 挂载失败'; exit 126; fi",
             "fi",
+            "cd \"${d}ROOTFS_VIEW\"",
             "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color /usr/bin/script -qefc $scriptCommand /dev/null",
         ).joinToString("\n")
         val commandPrefix = listOf("/system/bin/sh", "-c")
