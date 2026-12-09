@@ -173,6 +173,7 @@ internal object WebChrootCommand {
             "mount -t sysfs -o ro,nosuid,nodev,noexec sysfs \"${d}ROOTFS_VIEW/sys\" 2>/dev/null || true",
             "mount \"${d}WORKSPACE\" \"${d}ROOTFS_VIEW/workspace\"",
             "mount \"${d}AUTH_DIR\" \"${d}ROOTFS_VIEW/root/.config/opencode\"",
+            "while [ \"${d}STORAGE_ROOT\" != \"${d}{STORAGE_ROOT%/}\" ]; do STORAGE_ROOT=\"${d}{STORAGE_ROOT%/}\"; done",
             "if [ -n \"${d}STORAGE_ROOT\" ] && [ -d \"${d}STORAGE_ROOT\" ]; then",
             "  case \"${d}STORAGE_ROOT\" in",
             "    /storage/emulated/*)",
