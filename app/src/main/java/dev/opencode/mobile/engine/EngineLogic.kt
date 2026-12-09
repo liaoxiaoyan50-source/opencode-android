@@ -9,6 +9,21 @@ package dev.opencode.mobile.engine
 
 import java.io.File
 
+/**
+ * Why the engine is being booted.
+ *
+ * A normal app/service startup must recover a CLI update interrupted by process death.
+ * An in-process restart initiated by the updater must keep the backup in place until the
+ * new server passes its authenticated /api/info and version checks.
+ */
+internal enum class EngineBootReason {
+    APP_STARTUP,
+    CLI_UPDATE_RESTART,
+}
+
+internal fun shouldRecoverPendingCliUpdate(reason: EngineBootReason): Boolean =
+    reason == EngineBootReason.APP_STARTUP
+
 /** 语义化版本比较(X.Y.Z); 预发布后缀(如 -local)忽略, 非数字段按 0。返回 <0/0/>0 */
 internal fun compareSemver(a: String, b: String): Int {
     fun parts(s: String) = s.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
@@ -130,6 +145,76 @@ internal object SelfHeal {
     }
 }
 
+
+/**
+ * Ensure that an Android shared-storage bind has a real directory target in the guest rootfs.
+ * PRoot does not need this on every version, but an explicit mount point makes the bind contract
+ * deterministic for both PRoot and Chroot. Never create or expose it without granted access.
+ */
+internal fun prepareSharedStorageMountPoint(rootfs: File, sharedStorageRoot: String?): String? {
+    // Older builds persisted root/sdcard -> /sdcard inside the app-owned rootfs.
+    // File.deleteRecursively() follows that symlink on Android and can erase real photos.
+    // Remove the link itself (never traverse it), including when shared-storage access is revoked.
+    val rootAlias = File(rootfs, "root/sdcard")
+    val rootAliasPath = rootAlias.toPath()
+    if (java.nio.file.Files.isSymbolicLink(rootAliasPath)) {
+        check(java.nio.file.Files.deleteIfExists(rootAliasPath)) {
+            "无法安全移除旧版 /root/sdcard 符号链接"
+        }
+    }
+
+    val source = sharedStorageRoot?.takeIf { it.isNotBlank() } ?: return null
+
+    fun ensureMountDirectory(directory: File, label: String) {
+        val path = directory.toPath()
+        if (java.nio.file.Files.isSymbolicLink(path)) {
+            check(java.nio.file.Files.deleteIfExists(path)) {
+                "无法安全移除冲突的 $label 符号链接"
+            }
+        }
+        check(directory.isDirectory || (!directory.exists() && directory.mkdirs())) {
+            "无法创建 Ubuntu $label 挂载点: ${directory.absolutePath}"
+        }
+    }
+
+    ensureMountDirectory(File(rootfs, "sdcard"), "/sdcard")
+    ensureMountDirectory(rootAlias, "/root/sdcard")
+    return source
+}
+
+/** Build explicit bind arguments for both guest paths; neither path is a persistent symlink. */
+internal fun buildSharedStorageBindArguments(rootfs: File, sharedStorageRoot: String?): List<String> {
+    val source = prepareSharedStorageMountPoint(rootfs, sharedStorageRoot) ?: return emptyList()
+    return listOf(
+        "-b", "$source:/sdcard",
+        "-b", "$source:/root/sdcard",
+    )
+}
+
+/**
+ * Prepare a short guest socket base for OpenCode's persistent PTY daemon.
+ * The helper appends opencode-pty-<uid>/<32-hex-digest>.sock to this base.
+ */
+internal fun preparePtySocketDirectory(rootfs: File): String {
+    val base = File(rootfs, "x")
+    check(base.isDirectory || (!base.exists() && base.mkdirs())) {
+        "无法创建 OpenCode PTY socket 目录: ${base.absolutePath}"
+    }
+    return "/x"
+}
+
+/** Return the longest OpenCode 2.4.2 PTY socket path length, including the NUL byte. */
+internal fun ptySocketPathBytes(rootfs: File, uid: Int, guestBase: String): Int {
+    require(uid >= 0) { "PTY uid must not be negative" }
+    require(guestBase.startsWith("/") && guestBase.split('/').none { it == ".." }) {
+        "PTY socket base must be an absolute path without '..'"
+    }
+    val base = File(rootfs, guestBase.removePrefix("/"))
+    val socketPath = File(File(base, "opencode-pty-$uid"), "0".repeat(32) + ".sock")
+    return socketPath.absolutePath.toByteArray(Charsets.UTF_8).size + 1
+}
+
+internal const val UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES = 108
 
 /** Shared storage access policy across Android releases. */
 internal fun hasSharedStorageAccess(

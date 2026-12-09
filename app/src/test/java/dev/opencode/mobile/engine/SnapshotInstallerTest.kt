@@ -381,4 +381,59 @@ class SnapshotInstallerTest {
         )
     }
 
+
+    @Test
+    fun `rootfs backup cleanup must not follow shared storage symlinks`() = runTest {
+        val currentTar = makeTarGz(mapOf("marker" to "current"))
+        install({ ByteArrayInputStream(currentTar) }, manifestOf(currentTar, "v-current"))
+
+        // The engine creates rootfs/root/sdcard -> /sdcard. Model that link with
+        // an external directory so cleanup must remove only the link, never its target.
+        val sharedStorage = File(base.parentFile, "${base.name}-shared-storage").apply { mkdirs() }
+        val photo = File(sharedStorage, "photo.jpg").apply { writeText("KEEP-ME") }
+        val backupLink = File(base, "rootfs.old/root/sdcard")
+        backupLink.parentFile?.mkdirs()
+        Files.createSymbolicLink(backupLink.toPath(), sharedStorage.toPath())
+
+        try {
+            installer.recoverInterruptedInstall()
+            assertTrue(photo.isFile, "cleaning rootfs.old must not delete a photo reached through root/sdcard")
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            // Remove the link itself before test teardown; never recursively traverse it.
+            Files.deleteIfExists(backupLink.toPath())
+            sharedStorage.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ready rootfs remains available when expired backup cannot be removed`() {
+        val rootfs = File(base, "rootfs").apply { mkdirs() }
+        File(rootfs, ".snapshot-meta.json").writeText(
+            """{"snapshotVersion":"v-current","state":"ready"}"""
+        )
+        File(rootfs, "marker").writeText("current")
+
+        val backup = File(base, "rootfs.old").apply { mkdirs() }
+        File(backup, "marker").writeText("backup")
+        var cleanupAttempted = false
+        val recoveryInstaller = SnapshotInstaller(
+            dirs = SnapshotInstaller.Dirs.fromFilesDir(base),
+            deleteTree = { target ->
+                if (target.toPath().toAbsolutePath().normalize() == backup.toPath().toAbsolutePath().normalize()) {
+                    cleanupAttempted = true
+                    false
+                } else {
+                    target.deleteRecursivelyNoFollowLinks()
+                }
+            },
+        )
+
+        assertTrue(!recoveryInstaller.recoverInterruptedInstall())
+        assertTrue(cleanupAttempted, "expired backup cleanup should be attempted")
+        assertEquals("v-current", recoveryInstaller.installedVersion())
+        assertEquals("current", File(rootfs, "marker").readText())
+        assertTrue(backup.isDirectory, "failed cleanup must preserve the old backup")
+    }
+
 }

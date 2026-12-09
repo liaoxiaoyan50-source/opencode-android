@@ -262,6 +262,8 @@ class EngineService : Service() {
     private var currentPort = 0                     // 本轮端口(49375..49435 内探测)
     private var currentMode = ExecMode.DIRECT       // 当前生效的执行模式(诊断引用)
     private var enginePassword = ""                 // 本轮 Basic Auth 口令(随机, 仅内存)
+    @Volatile private var webUsesRootChroot = false
+    private var webRootChrootStatus = "尚未检测"
     private var wakeLock: PowerManager.WakeLock? = null
     private val attemptHistory = mutableListOf<String>() // ExecMode 尝试历史(诊断报告字段, P1 §3.2)
 
@@ -322,12 +324,12 @@ class EngineService : Service() {
     }
 
     /** 启动编排: 快照就绪 → oc-auth 注入 → PROOT_TMP_DIR 就绪 → L1 选模式 → 守护循环 */
-    private suspend fun bootSequence() {
+    private suspend fun bootSequence(reason: EngineBootReason = EngineBootReason.APP_STARTUP) {
         // [P1-1 修复] 顶层异常收口。此前 allocatePort() 抛出的 IllegalStateException 会
         // 逃逸出 bootSequence → scope.launch → 被 SupervisorJob 默认处理器吞掉 →
         // state 永久停在 Starting, 不进 FAILED, 无诊断报告, 前台服务成为僵尸。
         try {
-            bootSequenceInner()
+            bootSequenceInner(reason)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t // 协作式取消不吞
             appendEngineNote("[${now()}] [FATAL] bootSequence 未预期异常: ${t.javaClass.simpleName}: ${t.message}")
@@ -335,13 +337,16 @@ class EngineService : Service() {
         }
     }
 
-    private suspend fun bootSequenceInner() {
+    private suspend fun bootSequenceInner(reason: EngineBootReason) {
         // Restore/clean any interrupted rootfs directory swap before CLI rollback or install checks.
         runCatching { installer.recoverInterruptedInstall() }
             .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
 
         // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
-        if (OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+        if (shouldRecoverPendingCliUpdate(reason) && OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
+            // A previous in-process update may have left this reference in a surviving Service.
+            // Once the backup is consumed, clear it so onDestroy cannot try to roll it back again.
+            pendingUpdateBackup = null
             appendEngineNote("[${now()}] [update] 检测到未提交更新备份，已回滚旧 CLI")
         }
         // 步骤1: 快照就绪。判定含「是否需要升级」(P0-4 修复): 此前只判 installedVersion()==null,
@@ -380,44 +385,69 @@ class EngineService : Service() {
         runCatching { writeOcAuth() }
             .onFailure { return fail("oc-auth 注入失败", it.stackTraceToString()) }
 
-        // 步骤3: Android W^X 兼容的外置 PRoot loader 必须位于 nativeLibraryDir。
-        // 不再允许 PRoot 把 loader 临时释放到 app-writable cache（untrusted_app 不可 exec）。
-        val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
-        if (!externalLoader.isFile || !externalLoader.canExecute()) {
+        // Prefer a real KernelSU Root Chroot for the official Web server. PRoot remains
+        // the compatibility backend only when the device cannot prove UID 0 + private mounts.
+        val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
+        val rootProbeTimedOut = rootCapabilities.diagnostic?.contains("探测超时") == true
+        if (!rootCapabilities.available && (rootCapabilities.isRoot || rootProbeTimedOut)) {
             return fail(
-                "PRoot 外置 Loader 缺失或不可执行",
-                "期望路径: ${externalLoader.absolutePath}\n" +
-                    "exists=${externalLoader.exists()}, isFile=${externalLoader.isFile}, " +
-                    "canRead=${externalLoader.canRead()}, canExecute=${externalLoader.canExecute()}\n" +
-                    "请重新安装包含 libproot-loader.so 的 Full APK；不能从 cache 临时解包 loader。",
+                "KernelSU Root Chroot 不可用，已阻止降级到 PRoot",
+                rootCapabilities.statusMessage + "\n" +
+                    "检测到真实 UID 0，但无法建立并验证独立 mount namespace；为避免 Web Bash 再次以普通 Android UID 运行，本次启动已停止。",
             )
         }
-        appendEngineNote(
-            "[${now()}] [preflight] PROOT_LOADER=${externalLoader.absolutePath} " +
-                "exists=true executable=true"
-        )
-
-        // PROOT_TMP_DIR 只作为普通临时文件目录；不再承载可执行 loader。
-        runCatching {
-            if (!prootTmpDir.isDirectory && !prootTmpDir.mkdirs()) {
-                error("mkdirs 返回 false: ${prootTmpDir.absolutePath}")
-            }
-            check(prootTmpDir.isDirectory) { "不是目录: ${prootTmpDir.absolutePath}" }
-            check(prootTmpDir.canWrite()) { "不可写: ${prootTmpDir.absolutePath}" }
-            val probe = File.createTempFile("proot-preflight-", ".tmp", prootTmpDir)
-            check(probe.delete()) { "无法删除临时探针文件: ${probe.absolutePath}" }
-        }.onFailure {
-            return fail("PRoot 临时目录不可用", it.stackTraceToString())
+        webUsesRootChroot = rootCapabilities.available
+        webRootChrootStatus = if (webUsesRootChroot) {
+            "KernelSU BusyBox unshare 已创建并通过独立 mount namespace、Root capabilities 和临时挂载验证。"
+        } else {
+            rootCapabilities.statusMessage
         }
-        appendEngineNote("[${now()}] [preflight] PROOT_TMP_DIR=${prootTmpDir.absolutePath} writable=true")
+        if (webUsesRootChroot) {
+            currentMode = ExecMode.DIRECT
+            appendEngineNote(
+                "[${now()}] [preflight] WEB_BACKEND=KERNELSU_ROOT_CHROOT uid=0 " +
+                    "CapEff=${rootCapabilities.effectiveCapabilitiesHex ?: "unknown"}"
+            )
+        } else {
+            appendEngineNote(
+                "[${now()}] [preflight] WEB_BACKEND=PROOT_FALLBACK root_chroot_unavailable=" +
+                    webRootChrootStatus.replace('\n', ' ')
+            )
 
-        // 步骤4: ExecCompat L1 选模式(结果落盘 {filesDir}/.exec-mode, P1 §3.2)
-        currentMode = ExecCompat.detect(rootfs, nativeDir, filesDir)
+            // Android W^X compatibility: PRoot's external loader must be in nativeLibraryDir.
+            val externalLoader = File(nativeDir, PROOT_LOADER_FILE)
+            if (!externalLoader.isFile || !externalLoader.canExecute()) {
+                return fail(
+                    "PRoot 外置 Loader 缺失或不可执行",
+                    "期望路径: ${externalLoader.absolutePath}\n" +
+                        "exists=${externalLoader.exists()}, isFile=${externalLoader.isFile}, " +
+                        "canRead=${externalLoader.canRead()}, canExecute=${externalLoader.canExecute()}\n" +
+                        "请重新安装包含 libproot-loader.so 的 Full APK；不能从 cache 临时解包 loader。",
+                )
+            }
+            appendEngineNote(
+                "[${now()}] [preflight] PROOT_LOADER=${externalLoader.absolutePath} " +
+                    "exists=true executable=true"
+            )
 
-        // QEMU 是 Android 宿主侧 AArch64 可执行文件。先脱离 PRoot 单独运行 --version，
-        // 将“QEMU 自身崩溃”与“QEMU 内执行 guest ELF 时崩溃”分开诊断。
-        if (currentMode == ExecMode.QEMU) {
-            probeQemuHostBinary()?.let { return fail("QEMU 宿主程序自检失败", it) }
+            // PROOT_TMP_DIR only stores ordinary temporary files, never executable loaders.
+            runCatching {
+                if (!prootTmpDir.isDirectory && !prootTmpDir.mkdirs()) {
+                    error("mkdirs 返回 false: ${prootTmpDir.absolutePath}")
+                }
+                check(prootTmpDir.isDirectory) { "不是目录: ${prootTmpDir.absolutePath}" }
+                check(prootTmpDir.canWrite()) { "不可写: ${prootTmpDir.absolutePath}" }
+                val probe = File.createTempFile("proot-preflight-", ".tmp", prootTmpDir)
+                check(probe.delete()) { "无法删除临时探针文件: ${probe.absolutePath}" }
+            }.onFailure {
+                return fail("PRoot 临时目录不可用", it.stackTraceToString())
+            }
+            appendEngineNote("[${now()}] [preflight] PROOT_TMP_DIR=${prootTmpDir.absolutePath} writable=true")
+
+            currentMode = ExecCompat.detect(rootfs, nativeDir, filesDir)
+            if (currentMode == ExecMode.QEMU) {
+                probeQemuHostBinary()?.let { return fail("QEMU 宿主程序自检失败", it) }
+            }
         }
 
         // 步骤5: 本轮 Basic Auth 口令(P1 §3.4: SecureRandom 32 位小写 hex, 仅内存, 重启即轮换)
@@ -576,7 +606,7 @@ class EngineService : Service() {
             // —— 失败处理 ①: L2 启动自愈(P1 §3.2) ——
             // 触发条件: 健康检查 60s 超时(进程存活或退出, wasReady=false 覆盖两者)、
             // 当前 L1 结论为 DIRECT、尚未自愈过; 曾 READY 的运行期崩溃不走 L2(属 D8 范畴)
-            if (!wasReady && l2 == L2State.NONE && mode == ExecMode.DIRECT) {
+            if (!webUsesRootChroot && !wasReady && l2 == L2State.NONE && mode == ExecMode.DIRECT) {
                 val hit = SelfHeal.match(readLogTail(L2_LOG_TAIL_BYTES))
                 if (hit != null) {
                     l2 = L2State.RETRYING
@@ -618,20 +648,128 @@ class EngineService : Service() {
     // ── 引擎进程与健康检查 ───────────────────────────────────────
 
     /** 拉起 proot 子进程; PROOT_LOADER 与 PROOT_TMP_DIR 都是宿主侧环境变量，不进 guest */
-    private fun startEngineProcess(mode: ExecMode, port: Int, traceQemu: Boolean = false): Process =
-        ProcessBuilder(buildProotCommand(mode, port, traceQemu))
+    private fun startEngineProcess(mode: ExecMode, port: Int, traceQemu: Boolean = false): Process {
+        if (webUsesRootChroot) return startRootChrootEngineProcess(port)
+        return ProcessBuilder(buildProotCommand(mode, port, traceQemu))
             .redirectErrorStream(true)
             .apply {
                 // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
                 // the only app-owned directory Android permits to exec under W^X.
                 val processEnvironment = environment()
-                // Do not inherit a stale force-foreign toggle into DIRECT mode.
                 processEnvironment.remove("PROOT_FORCE_FOREIGN_BINARY")
                 processEnvironment.putAll(
                     prootRuntimeEnvironment(nativeDir, prootTmpDir.absolutePath, mode)
                 )
             }
             .start()
+    }
+
+    /** Probe the exact Eta-style BusyBox unshare path used by the Web Chroot launcher. */
+    private fun probeWebChrootCapabilities(timeoutSeconds: Long): ChrootCapabilities {
+        val command = runCatching {
+            WebChrootCommand.buildProbeCommand(android.os.Process.myPid())
+        }.getOrElse {
+            return ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "Root Chroot 探测命令无效：${it.javaClass.simpleName}",
+            )
+        }
+        val process = runCatching {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        }.getOrElse {
+            return ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "无法启动 su/BusyBox unshare：${it.javaClass.simpleName}",
+            )
+        }
+        return try {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return ChrootCapabilities(
+                    isRoot = false,
+                    hasUnshare = false,
+                    hasMount = false,
+                    hasChroot = false,
+                    diagnostic = "KernelSU BusyBox unshare 探测超时。",
+                )
+            }
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            NativeConsoleCommand.parseChrootCapabilities(process.exitValue(), output)
+        } catch (error: Exception) {
+            process.destroyForcibly()
+            ChrootCapabilities(
+                isRoot = false,
+                hasUnshare = false,
+                hasMount = false,
+                hasChroot = false,
+                diagnostic = "Root Chroot 探测失败：${error.javaClass.simpleName}",
+            )
+        }
+    }
+
+    /** Start the official Web server and all PTY descendants inside one real Root Chroot. */
+    private fun startRootChrootEngineProcess(port: Int): Process {
+        val workspaceDir = workspace
+        check(workspaceDir.isDirectory || workspaceDir.mkdirs()) {
+            "无法创建 OpenCode workspace: ${workspaceDir.absolutePath}"
+        }
+        check(authDir.isDirectory || authDir.mkdirs()) {
+            "无法创建 OpenCode 配置目录: ${authDir.absolutePath}"
+        }
+
+        val ptyStateDir = File(rootfs, "root/.local/state/opencode")
+        val ptyTempDir = File(rootfs, "root/.local/tmp")
+        check(ptyStateDir.isDirectory || ptyStateDir.mkdirs()) {
+            "无法创建 OpenCode PTY 状态目录: ${ptyStateDir.absolutePath}"
+        }
+        check(ptyTempDir.isDirectory || ptyTempDir.mkdirs()) {
+            "无法创建 OpenCode 临时目录: ${ptyTempDir.absolutePath}"
+        }
+        val ptySocketDir = preparePtySocketDirectory(rootfs)
+        val socketPathBytes = ptySocketPathBytes(rootfs, uid = 0, guestBase = ptySocketDir)
+        check(socketPathBytes <= UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES) {
+            "OpenCode PTY Unix socket 路径过长: ${socketPathBytes}B"
+        }
+
+        val sharedStorageRoot = resolveSharedStorageRoot()
+        prepareSharedStorageMountPoint(rootfs, sharedStorageRoot)
+        val launch = WebChrootCommand.buildServerCommand(
+            rootfs = rootfs.absolutePath,
+            workspace = workspaceDir.absolutePath,
+            authDir = authDir.absolutePath,
+            appPid = android.os.Process.myPid(),
+            port = port,
+            ptySocketDir = ptySocketDir,
+            password = enginePassword,
+            proxy = Settings.proxy(this),
+            sharedStorageRoot = sharedStorageRoot,
+        )
+
+        val process = ProcessBuilder(launch.command)
+            .redirectErrorStream(true)
+            .start()
+        try {
+            // Keep the password out of the su command line and process environment.
+            process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(launch.stdinPayload)
+                writer.flush()
+            }
+        } catch (error: Throwable) {
+            killQuietly(process)
+            throw error
+        }
+        appendEngineNote(
+            "[${now()}] [root-chroot] su process launched; PTY descendants inherit the " +
+                "same chroot and private mount namespace; /sdcard=${sharedStorageRoot != null}"
+        )
+        return process
+    }
 
     /**
      * 轮询 V2 GET /api/info (V1 /api/info 已移除):
@@ -676,23 +814,9 @@ class EngineService : Service() {
      *          两库均 NEEDED=0 静态产物, 无需 LD_LIBRARY_PATH)
      * 安全: serve 仅绑 127.0.0.1, 绝不暴露局域网(P1 §3.4/注意事项)。
      */
-    fun buildProotCommand(mode: ExecMode, port: Int, traceQemu: Boolean = false): List<String> {
-        val proot = "$nativeDir/libproot.so"
-        val qemu = "$nativeDir/libqemu_aarch64.so"
-        // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
-        val env = listOf(
-            "HOME=/root",                                // P1 §3.6
-            "LANG=C.UTF-8", "LC_ALL=C.UTF-8",            // P1 §3.6: 中文乱码修复(社区实测必须)
-            "PATH=/usr/local/bin:/usr/bin:/bin",         // P1 §3.6
-            "XDG_DATA_HOME=/root/.local/share",          // P1 §3.6: 会话库目录锚点
-            "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
-            "HTTPS_PROXY=${Settings.proxy(this)}",
-            "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
-            "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
-        )
-        // Shared Android storage is mounted only when the user granted the system access permission.
+    private fun resolveSharedStorageRoot(): String? {
         val storageRoot = android.os.Environment.getExternalStorageDirectory()
-        val sharedStorageGranted = hasSharedStorageAccess(
+        val granted = hasSharedStorageAccess(
             apiLevel = Build.VERSION.SDK_INT,
             hasAllFilesAccess = { android.os.Environment.isExternalStorageManager() },
             canReadExternalStorage = {
@@ -703,23 +827,51 @@ class EngineService : Service() {
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
                     android.content.pm.PackageManager.PERMISSION_GRANTED
             },
-        ) && storageRoot.isDirectory && storageRoot.canRead()
-        // bind mount list: only include /sdcard if permission is granted.
+        )
+        return storageRoot.absolutePath.takeIf {
+            granted && storageRoot.isDirectory && storageRoot.canRead()
+        }
+    }
+
+    fun buildProotCommand(mode: ExecMode, port: Int, traceQemu: Boolean = false): List<String> {
+        val proot = "$nativeDir/libproot.so"
+        val qemu = "$nativeDir/libqemu_aarch64.so"
+        // Persistent PTY uses a private writable state/temp location. Android's /tmp may be
+        // unavailable inside the app sandbox, so do not let opencode-pty put its Unix socket there.
+        val ptyStateDir = File(rootfs, "root/.local/state/opencode")
+        val ptyTempDir = File(rootfs, "root/.local/tmp")
+        // The PTY helper appends opencode-pty-<uid>/<32-hex-digest>.sock.
+        // Use a short guest path and validate the translated host sockaddr_un length.
+        val ptySocketGuestDir = preparePtySocketDirectory(rootfs)
+        check(ptyStateDir.isDirectory || ptyStateDir.mkdirs()) {
+            "无法创建 OpenCode PTY 状态目录: ${ptyStateDir.absolutePath}"
+        }
+        check(ptyTempDir.isDirectory || ptyTempDir.mkdirs()) {
+            "无法创建 OpenCode 临时目录: ${ptyTempDir.absolutePath}"
+        }
+
+        // guest 环境变量集: env -i 全量注入, 缺一不可(P1 §3.6 表)
+        val env = listOf(
+            "HOME=/root",                                // P1 §3.6
+            "LANG=C.UTF-8", "LC_ALL=C.UTF-8",            // P1 §3.6: 中文乱码修复(社区实测必须)
+            "PATH=/usr/local/bin:/usr/bin:/bin",         // P1 §3.6
+            "XDG_DATA_HOME=/root/.local/share",          // P1 §3.6: 会话库目录锚点
+            "XDG_STATE_HOME=/root/.local/state",
+            "TMPDIR=/root/.local/tmp",
+            "OPENCODE_PTY_SOCKET_DIR=$ptySocketGuestDir",
+            "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
+            "HTTPS_PROXY=${Settings.proxy(this)}",
+            "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
+            "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
+        )
         val binds = mutableListOf(
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
             "-b", "${workspace.apply { mkdirs() }.absolutePath}:/workspace",
             "-b", "${authDir.apply { mkdirs() }.absolutePath}:/root/.config/opencode",
         )
-        if (sharedStorageGranted) {
-            binds.addAll(listOf("-b", "${storageRoot.absolutePath}:/sdcard"))
-            // Create guest convenience link /root/sdcard -> /sdcard.
-            runCatching {
-                val link = File(rootfs, "root/sdcard")
-                link.parentFile?.mkdirs()
-                if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) link.delete()
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("/sdcard"))
-            }
-        }
+        // Shared Android storage is mounted only when the user granted the system access permission.
+        val sharedStorageRoot = resolveSharedStorageRoot()
+        binds.addAll(buildSharedStorageBindArguments(rootfs, sharedStorageRoot))
         val guest = listOf(
             "/usr/bin/env", "-i", *env.toTypedArray(),
             // P1 §3.6: opencode serve 无头模式, 绑定 loopback
@@ -817,6 +969,8 @@ class EngineService : Service() {
         appendLine("══ OpenCode 引擎诊断报告 ══")
         appendLine("生成时间 : ${now()}")
         appendLine("最终模式 : $mode (全部尝试见 ExecMode 尝试历史)")
+        appendLine("Web 后端 : ${if (webUsesRootChroot) "KernelSU 真 Root Chroot" else "PRoot 兼容模式"}")
+        appendLine("Root Chroot 探测 : $webRootChrootStatus")
         appendLine("SELinux  : ${procText("/proc/self/attr/current")}")
         appendLine("内核     : ${System.getProperty("os.version") ?: "unknown"}")
         appendLine("设备     : ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
@@ -969,7 +1123,9 @@ class EngineService : Service() {
                 archive = null
 
                 EngineBus.updateState.value = OpenCodeUpdateState.Restarting
-                engineJob = scope.launch { bootSequence() }
+                // This is a controlled restart, not recovery after process death: preserve
+                // opencode.previous until the new server reports the requested version.
+                engineJob = scope.launch { bootSequence(EngineBootReason.CLI_UPDATE_RESTART) }
                 val restarted = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
                     state.first { it is EngineState.Ready || it is EngineState.Failed }
                 }
@@ -989,18 +1145,37 @@ class EngineService : Service() {
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 engineJob?.cancel()
+                engineJob = null
                 killQuietly(engineProcess)
                 engineProcess = null
                 releaseWakeLock()
+                // Never leave a stale Ready state pointing at the process just terminated above.
+                state.value = EngineState.Stopped
+
                 var recovery = "未能自动恢复旧引擎"
-                if (backup != null && backup.exists()) {
-                    runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
-                        .onSuccess { pendingUpdateBackup = null; recovery = "已回滚到旧 CLI" }
-                        .onFailure { recovery = "CLI 回滚失败: ${it.message}" }
+                val updateBackup = backup
+                var oldBinaryAvailable = updateBackup == null // Download/install failed before replacement.
+                if (updateBackup != null) {
+                    if (updateBackup.exists()) {
+                        runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, updateBackup) }
+                            .onSuccess {
+                                pendingUpdateBackup = null
+                                oldBinaryAvailable = true
+                                recovery = "已回滚到旧 CLI"
+                            }
+                            .onFailure {
+                                // Leave the backup in place. The normal boot path below will retry
+                                // recoverPendingUpdate() before starting the old server.
+                                oldBinaryAvailable = updateBackup.exists()
+                                recovery = "CLI 回滚首次尝试失败，将通过启动恢复重试: ${it.message}"
+                            }
+                    } else {
+                        pendingUpdateBackup = null
+                        recovery = "CLI 回滚备份不存在"
+                    }
                 }
-                if (wasRunning && pendingUpdateBackup == null) {
-                    state.value = EngineState.Stopped
-                    engineJob = scope.launch { bootSequence() }
+                if (wasRunning && oldBinaryAvailable) {
+                    engineJob = scope.launch { bootSequence(EngineBootReason.APP_STARTUP) }
                     val restored = withTimeoutOrNull(HEALTH_TIMEOUT_MS + UPDATE_RESTART_GRACE_MS) {
                         state.first { it is EngineState.Ready || it is EngineState.Failed }
                     }
@@ -1049,7 +1224,8 @@ class EngineService : Service() {
             .setContentTitle("OpenCode 引擎运行中")
             .setContentText(
                 if (updateInProgress) "正在更新 OpenCode CLI…"
-                else if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu 快照引擎"
+                else if (currentPort > 0 && webUsesRootChroot) "127.0.0.1:$currentPort · KernelSU Root Chroot"
+                else if (currentPort > 0) "127.0.0.1:$currentPort · Ubuntu PRoot 引擎"
                 else "Ubuntu 快照引擎启动中"
             )
             .setOngoing(true)
@@ -1126,7 +1302,7 @@ class EngineService : Service() {
 
     /** 清理 PRoot 普通临时目录，供 L2 自愈重试使用；外置 loader 不在此目录内。 */
     private fun clearProotTmpDir() {
-        runCatching { prootTmpDir.deleteRecursively(); prootTmpDir.mkdirs() }
+        runCatching { prootTmpDir.deleteRecursivelyNoFollowLinks(); prootTmpDir.mkdirs() }
     }
 
     private fun killQuietly(p: Process?) {

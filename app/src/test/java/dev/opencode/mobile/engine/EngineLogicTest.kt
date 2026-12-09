@@ -42,6 +42,136 @@ class EngineLogicTest {
     }
 
     @Test
+    fun `shared storage mount point is created only when access is granted`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs").toFile()
+        try {
+            assertNull(prepareSharedStorageMountPoint(rootfs, null))
+            assertFalse(java.io.File(rootfs, "sdcard").exists())
+
+            assertEquals(
+                "/storage/emulated/0",
+                prepareSharedStorageMountPoint(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sharedStorageBindArgumentsCreateAndTargetTheActualGuestMountPoint() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-bind").toFile()
+        try {
+            assertEquals(emptyList(), buildSharedStorageBindArguments(rootfs, null))
+            assertFalse(java.io.File(rootfs, "sdcard").exists())
+
+            assertEquals(
+                listOf(
+                    "-b", "/storage/emulated/0:/sdcard",
+                    "-b", "/storage/emulated/0:/root/sdcard",
+                ),
+                buildSharedStorageBindArguments(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun `legacy root sdcard symlink is replaced by a directory without touching shared files`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-link").toFile()
+        val shared = java.nio.file.Files.createTempDirectory("opencode-shared-link").toFile()
+        val photo = java.io.File(shared, "photo.jpg").apply { writeText("KEEP-ME") }
+        val alias = java.io.File(rootfs, "root/sdcard")
+        alias.parentFile?.mkdirs()
+        java.nio.file.Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            assertEquals(shared.absolutePath, prepareSharedStorageMountPoint(rootfs, shared.absolutePath))
+            assertFalse(java.nio.file.Files.isSymbolicLink(alias.toPath()))
+            assertTrue(alias.isDirectory)
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            java.nio.file.Files.deleteIfExists(alias.toPath())
+            rootfs.deleteRecursively()
+            shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `legacy root sdcard symlink is removed even when shared storage is not authorized`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-no-storage").toFile()
+        val shared = java.nio.file.Files.createTempDirectory("opencode-shared-no-storage").toFile()
+        val photo = java.io.File(shared, "photo.jpg").apply { writeText("KEEP-ME") }
+        val alias = java.io.File(rootfs, "root/sdcard")
+        alias.parentFile?.mkdirs()
+        java.nio.file.Files.createSymbolicLink(alias.toPath(), shared.toPath())
+        try {
+            assertNull(prepareSharedStorageMountPoint(rootfs, null))
+            assertFalse(java.nio.file.Files.isSymbolicLink(alias.toPath()))
+            assertTrue(photo.isFile)
+            assertEquals("KEEP-ME", photo.readText())
+        } finally {
+            java.nio.file.Files.deleteIfExists(alias.toPath())
+            rootfs.deleteRecursively()
+            shared.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sharedStorageBindArgumentsExposeBothGuestPathsWithoutPersistentSymlinks() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-bind-alias").toFile()
+        try {
+            assertEquals(
+                listOf(
+                    "-b", "/storage/emulated/0:/sdcard",
+                    "-b", "/storage/emulated/0:/root/sdcard",
+                ),
+                buildSharedStorageBindArguments(rootfs, "/storage/emulated/0"),
+            )
+            assertTrue(java.io.File(rootfs, "sdcard").isDirectory)
+            assertTrue(java.io.File(rootfs, "root/sdcard").isDirectory)
+            assertFalse(java.nio.file.Files.isSymbolicLink(java.io.File(rootfs, "root/sdcard").toPath()))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ptySocketBaseStaysWithinSockaddrUnixPathLength() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs-pty").toFile()
+        try {
+            assertEquals("/x", preparePtySocketDirectory(rootfs))
+            assertTrue(java.io.File(rootfs, "x").isDirectory)
+            val productionRootfs = java.io.File("/data/user/0/dev.opencode.mobile/files/rootfs")
+            assertTrue(
+                ptySocketPathBytes(productionRootfs, uid = 0, guestBase = "/x") <=
+                    UNIX_DOMAIN_SOCKET_PATH_MAX_BYTES,
+                "Production PTY socket path including NUL must fit sockaddr_un.sun_path",
+            )
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `shared storage mount point rejects a conflicting non-directory`() {
+        val rootfs = java.nio.file.Files.createTempDirectory("opencode-rootfs").toFile()
+        try {
+            java.io.File(rootfs, "sdcard").writeText("not a mount directory")
+            val error = runCatching {
+                prepareSharedStorageMountPoint(rootfs, "/storage/emulated/0")
+            }.exceptionOrNull()
+            assertTrue(error is IllegalStateException)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `shared storage requires all files access on Android 11 and newer`() {
         assertTrue(hasSharedStorageAccess(30, { true }, { false }, { false }))
         assertFalse(hasSharedStorageAccess(30, { false }, { true }, { true }))
@@ -166,5 +296,14 @@ class EngineLogicTest {
         assertFalse(isBlockedByMinAppVersion("1.5.0", nonBlocking), "已满足 → 放行")
         assertFalse(isBlockedByMinAppVersion("1.5.0", empty), "minAppVersion 空 → 不阻断")
         assertFalse(isBlockedByMinAppVersion("1.5.0", null), "无 manifest → 不阻断")
+    }
+    @Test
+    fun `normal app startup recovers an abandoned CLI update`() {
+        assertTrue(shouldRecoverPendingCliUpdate(EngineBootReason.APP_STARTUP))
+    }
+
+    @Test
+    fun `controlled CLI update restart preserves backup for version health check`() {
+        assertFalse(shouldRecoverPendingCliUpdate(EngineBootReason.CLI_UPDATE_RESTART))
     }
 }
