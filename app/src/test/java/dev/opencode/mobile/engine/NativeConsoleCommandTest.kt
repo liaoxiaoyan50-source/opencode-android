@@ -346,12 +346,13 @@ class NativeConsoleCommandTest {
         assertTrue(script.contains("mount /dev \"${'$'}ROOTFS_VIEW/dev\""))
         assertFalse(script.contains("mount -t devpts"))
         assertTrue(script.contains("mount -t proc -o ro,nosuid,nodev,noexec"))
-        val enterRootfs = script.indexOf("cd \"${'
+        val enterRootfs = script.indexOf("cd \"${'$'}ROOTFS_VIEW\"")
+        val chrootExec = script.indexOf("exec chroot \"${'$'}ROOTFS_VIEW\"")
+        assertTrue(enterRootfs >= 0 && chrootExec > enterRootfs)
         assertTrue(script.contains("/usr/bin/script -qefc"))
         assertTrue(script.contains("work space"))
         assertFalse(script.contains("mount -o remount,bind,exec \"${'$'}ROOTFS\""))
     }
-
     @Test
     fun `proot console maps shared storage only when an authorized root is provided`() {
         val withoutStorage = NativeConsoleCommand.buildProotCommand(
