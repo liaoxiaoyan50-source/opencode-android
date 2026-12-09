@@ -183,6 +183,12 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
     val savedUrl = context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
         .getString(AppController.KEY_REMOTE_URL, "").orEmpty()
     var url by remember { mutableStateOf(savedUrl) }
+    var user by remember {
+        mutableStateOf(
+            context.getSharedPreferences(AppController.UI_PREFS, Context.MODE_PRIVATE)
+                .getString(AppController.KEY_REMOTE_USER, "").orEmpty()
+        )
+    }
     var pass by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
@@ -324,7 +330,11 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                 Text("⚠ 明文 http 将以未加密传输暴露密码与会话内容, 仅限可信内网, 建议 https",
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            OutlinedTextField(value = "opencode", onValueChange = {}, modifier = Modifier.fillMaxWidth(), label = { Text("用户名（OpenCode V2 固定为 opencode）") }, readOnly = true, singleLine = true, shape = RoundedCornerShape(14.dp))
+            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(),
+                label = { Text("用户名（留空使用 ${AppController.DEFAULT_USER}）") },
+                singleLine = true, shape = RoundedCornerShape(14.dp))
+            Text("自建服务若改过认证用户名, 在此填写; 留空则用 ${AppController.DEFAULT_USER}",
+                style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(),
                 label = { Text(if (KeyVault.get(context, KeyVault.REMOTE_ID) != null) "密码(已加密存储, 留空=保留)" else "密码") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
@@ -338,7 +348,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                         val u = url.trim()
                         if (u.isBlank()) testResult = "✗ 请先填地址"
                         else {
-                            val tmp = EngineClient(u, "opencode",
+                            val tmp = EngineClient(u, user.ifBlank { AppController.DEFAULT_USER },
                                 pass.ifBlank { KeyVault.get(context, KeyVault.REMOTE_ID) ?: "" }, scope)
                             testResult = when (val r = tmp.health()) {
                                 is ApiResult.Ok -> {
@@ -352,7 +362,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit) {
                         testing = false
                     }
                 }, enabled = !testing) { Text(if (testing) "测试中…" else "连通测试") }
-                Button(onClick = { app.saveRemote(url, "opencode", pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
+                Button(onClick = { app.saveRemote(url, user, pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
             }
             testResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }

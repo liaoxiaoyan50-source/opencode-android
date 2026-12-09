@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -39,8 +38,12 @@ object EngineBus {
     val state = MutableStateFlow<EngineState>(EngineState.Stopped)
     val updateState = MutableStateFlow<OpenCodeUpdateState>(OpenCodeUpdateState.Idle)
 
-    /** 镜像 EngineService.handle(P3 L225, replay=1): UI 任意时刻订阅可得最近句柄(P3 §7.1) */
-    val handle = MutableSharedFlow<EngineHandle>(replay = 1, extraBufferCapacity = 1)
+    /**
+     * 镜像 EngineService.handle(replay=1): UI 任意时刻订阅可得最近句柄(P3 §7.1)。
+     * 类型带 nullable —— 引擎停止/崩溃/启动失败时服务侧会 emit null, 这里必须原样转发,
+     * 否则 AppController 会一直用指向已死端口的 baseUrl 构造 client, WebView 只表现为一直失败。
+     */
+    val handle = MutableSharedFlow<EngineHandle?>(replay = 1, extraBufferCapacity = 1)
 
     private val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mirrorJob: Job? = null
@@ -68,7 +71,8 @@ internal fun engineStateText(s: EngineState): String = when (s) {
  * 客户端编排器。client 流 = combine(引擎模式, 远程配置, EngineHandle):
  *   - MODE_LOCAL: handle 就绪(READY)才产出 client; 引擎重启 password 轮换 → 自动重建(P3 §7.1)
  *   - MODE_NONE : 按用户配置产出 client, 与本地引擎状态解耦(M2-3)
- * client 实例变化即"凭据变化"信号, 下游(ChatController)据此重建 SSE 订阅与数据。
+ * client 实例变化即"凭据变化"信号: 官方 V2 Web UI 由 WebView 承载, 本类只负责把可用的
+ * 凭据交给上层; 原生聊天层已移除(见下)。
  */
 class AppController(context: Context, val scope: CoroutineScope) {
     private val appCtx = context.applicationContext
@@ -91,9 +95,9 @@ class AppController(context: Context, val scope: CoroutineScope) {
         hasPassword = KeyVault.get(appCtx, KeyVault.REMOTE_ID) != null,
     )
 
-    /** handle 流转 nullable: 引擎未 READY 时为 null(SharedFlow 无首发值时 combine 不发射的对策) */
+    /** handle 流转 nullable: 引擎未 READY 或已停止/失败时为 null(SharedFlow 无首发值时 combine 不发射的对策) */
     private val handleOrNull: Flow<EngineHandle?> =
-        EngineBus.handle.map { it as EngineHandle? }.onStart { emit(null) }
+        EngineBus.handle.onStart { emit(null) }
 
     val client: StateFlow<EngineClient?> = combine(engineMode, remote, handleOrNull) { mode, cfg, handle ->
         when (mode) {
@@ -101,14 +105,15 @@ class AppController(context: Context, val scope: CoroutineScope) {
                 if (cfg.url.isBlank()) null
                 else EngineClient(
                     baseUrl = cfg.url,                                    // P1 §3.4: 用户配置 http(s)://host[:port]
-                    username = "opencode",                               // V2 Basic Auth 用户名固定为 opencode
+                    // 用户配置的用户名; 留空回落到 opencode(与服务端默认一致)。
+                    username = cfg.user.ifBlank { DEFAULT_USER },
                     password = KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: "", // Keystore 密文解密, 仅内存
                     scope = scope,
                 )
             }
             else -> handle?.let {
-                // P1 §3.4/P3 §7.1: 用户名固定 opencode, 密码 = 本轮 EngineHandle.password
-                EngineClient(baseUrl = it.baseUrl, username = "opencode", password = it.password, scope = scope)
+                // P1 §3.4/P3 §7.1: 本地引擎用户名固定 opencode, 密码 = 本轮 EngineHandle.password
+                EngineClient(baseUrl = it.baseUrl, username = DEFAULT_USER, password = it.password, scope = scope)
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
@@ -143,5 +148,7 @@ class AppController(context: Context, val scope: CoroutineScope) {
         const val KEY_WEBVIEW_SCALE = "webview_scale"
         const val MODE_LOCAL = "local"           // P1: Ubuntu 本地引擎(proot + opencode serve)
         const val MODE_NONE = "none"             // P1: None 远程模式(用户配置 http(s)://host[:port])
+        /** V2 Basic Auth 默认用户名; 本地引擎固定用它, None 模式在用户留空时回落到它 */
+        const val DEFAULT_USER = "opencode"
     }
 }

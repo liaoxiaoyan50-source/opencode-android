@@ -101,6 +101,13 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
     }
 
     private fun beginStartupPermissionFlow() {
+        // 共享存储访问只服务于本地 Ubuntu 引擎(把 /sdcard bind 进 guest)。
+        // None(远程)模式完全用不到它, 无条件索取 MANAGE_EXTERNAL_STORAGE 只会让用户在
+        // 每次冷启动被踢进系统设置页, 属于越权索取 —— 这里按模式短路。
+        if (app.engineMode.value != AppController.MODE_LOCAL) {
+            startEngineAfterPermissions()
+            return
+        }
         ensureStorageAccess()
     }
 

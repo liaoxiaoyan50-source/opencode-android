@@ -314,11 +314,15 @@ class EngineClient(
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    /** Basic Auth 拦截器(P1 §3.4): 用户名固定 opencode(Ubuntu)/用户配置(None, 缺省 opencode) */
+    /**
+     * Basic Auth 拦截器(P1 §3.4): 用户名取构造参数(Ubuntu 模式 = opencode; None 模式 = 用户配置)。
+     * 此前硬编码 "opencode", 导致 None 模式下用户填的用户名被静默忽略, 远程服务若用别的用户名
+     * 会 401 且无从排查。
+     */
     private val auth = Interceptor { chain ->
         chain.proceed(
             chain.request().newBuilder()
-                .header("Authorization", Credentials.basic("opencode", password))
+                .header("Authorization", Credentials.basic(username, password))
                 .build()
         )
     }

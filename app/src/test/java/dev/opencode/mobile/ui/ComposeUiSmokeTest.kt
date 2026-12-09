@@ -2,7 +2,7 @@
  * ComposeUiSmokeTest.kt — Compose 界面 Robolectric 冒烟（G-4 测试基建解锁）
  *
  * 在 JVM 上用 Robolectric 承载 Compose, 验证主题 + 内容可渲染与断言。
- * 这是 UI 层测试基建的起点; 后续可扩展到 ChatScreen/SessionsPane 等交互断言。
+ * 这是 UI 层测试基建的起点; 后续可扩展到 设置页/官方 Web 屏等交互断言。
  */
 package dev.opencode.mobile.ui
 
