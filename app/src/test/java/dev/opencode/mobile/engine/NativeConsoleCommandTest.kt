@@ -368,7 +368,7 @@ class NativeConsoleCommandTest {
         )
 
         assertFalse(withoutStorage.contains("/storage/emulated/0:/sdcard"))
-        assertTrue(withStorage.containsAll(listOf("-b", "/storage/emulated/0:/sdcard")))
+        assertTrue(withStorage.containsAll(listOf("-b", "/storage/emulated/0:/sdcard", "-b", "/storage/emulated/0:/root/sdcard")))
     }
 
     @Test
@@ -384,6 +384,7 @@ class NativeConsoleCommandTest {
         assertTrue(command[2].contains("STORAGE_ROOT="))
         assertTrue(command[2].contains("/storage/emulated/0"))
         assertTrue(command[2].contains("/sdcard"))
+        assertTrue(command[2].contains("/root/sdcard"))
     }
 
     @Test
