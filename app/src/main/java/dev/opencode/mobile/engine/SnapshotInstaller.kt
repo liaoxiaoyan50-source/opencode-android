@@ -86,14 +86,13 @@ private fun containsMountPoint(root: Path): Boolean {
 
     // If mountinfo cannot be read, do not recursively delete an unknown tree.
     val lines = Files.readAllLines(Paths.get("/proc/self/mountinfo"))
+    val mountEscape = Regex("""\\([0-7]{3})""")
     for (line in lines) {
         val fields = line.split(' ')
         val rawMountPoint = fields.getOrNull(4) ?: continue
-        val decodedMountPoint = rawMountPoint
-            .replace("\\\\040", " ")
-            .replace("\\\\011", "\\t")
-            .replace("\\\\012", "\\n")
-            .replace("\\\\134", "\\\\")
+        val decodedMountPoint = mountEscape.replace(rawMountPoint) {
+            it.groupValues[1].toInt(8).toChar().toString()
+        }
         val mountPoint = Paths.get(decodedMountPoint).toAbsolutePath().normalize()
         if (candidates.any { mountPoint == it || mountPoint.startsWith(it) }) return true
     }
