@@ -420,7 +420,7 @@ class SnapshotInstallerTest {
         val recoveryInstaller = SnapshotInstaller(
             dirs = SnapshotInstaller.Dirs.fromFilesDir(base),
             deleteTree = { target ->
-                if (target.absoluteFile.normalize() == backup.absoluteFile.normalize()) {
+                if (target.toPath().toAbsolutePath().normalize() == backup.toPath().toAbsolutePath().normalize()) {
                     cleanupAttempted = true
                     false
                 } else {
