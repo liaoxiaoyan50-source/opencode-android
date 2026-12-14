@@ -197,32 +197,14 @@ internal object WebChrootCommand {
             "fi",
             "[ -x \"${d}ROOTFS_VIEW/usr/bin/env\" ] || { echo '[Chroot] rootfs /usr/bin/env is not executable' >&2; exit 126; }",
             "cd \"${d}ROOTFS_VIEW\"",
-            // Record the real server pid so the app can terminate it even if this
-            // launcher is killed, and run a watchdog that stops the server when the
-            // app process disappears (force-stop does not kill root-owned children).
-            "PID_FILE=\"${d}ROOTFS_VIEW/root/.local/state/opencode/web-server.pid\"",
-            "chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i \\",
+            "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i \\",
             "  HOME=/root USER=root LOGNAME=root SHELL=/bin/bash \\",
             "  LANG=C.UTF-8 LC_ALL=C.UTF-8 \\",
             "  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\",
             "  XDG_DATA_HOME=/root/.local/share XDG_STATE_HOME=/root/.local/state XDG_CACHE_HOME=/root/.local/opencode-root-cache TMPDIR=/root/.local/tmp \\",
             "  OPENCODE_PTY_SOCKET_DIR=\"${d}PTY_SOCKET_DIR\" \\",
             "  OPENCODE_PASSWORD=\"\$OC_PASSWORD\" HTTP_PROXY=\"\$OC_PROXY\" HTTPS_PROXY=\"\$OC_PROXY\" \\",
-            "  NO_PROXY=127.0.0.1,localhost opencode serve --hostname 127.0.0.1 --port $port &",
-            "SERVER_PID=${d}!",
-            "echo \"${d}SERVER_PID\" > \"${d}PID_FILE\"",
-            "(",
-            "  while kill -0 \"${d}APP_PID\" 2>/dev/null; do sleep 5; done",
-            "  kill -TERM \"${d}SERVER_PID\" 2>/dev/null || true",
-            "  sleep 3",
-            "  kill -KILL \"${d}SERVER_PID\" 2>/dev/null || true",
-            ") &",
-            "WATCHDOG_PID=${d}!",
-            "SERVER_EXIT=0",
-            "wait \"${d}SERVER_PID\" || SERVER_EXIT=${d}?",
-            "kill \"${d}WATCHDOG_PID\" 2>/dev/null || true",
-            "rm -f \"${d}PID_FILE\"",
-            "exit ${d}SERVER_EXIT",
+            "  NO_PROXY=127.0.0.1,localhost opencode serve --hostname 127.0.0.1 --port $port",
         ).joinToString("\n")
 
         val outerScript = listOf(
