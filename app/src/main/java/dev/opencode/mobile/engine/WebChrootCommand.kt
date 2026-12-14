@@ -197,14 +197,32 @@ internal object WebChrootCommand {
             "fi",
             "[ -x \"${d}ROOTFS_VIEW/usr/bin/env\" ] || { echo '[Chroot] rootfs /usr/bin/env is not executable' >&2; exit 126; }",
             "cd \"${d}ROOTFS_VIEW\"",
-            "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i \\",
+            // Record the real server pid so the app can terminate it even if this
+            // launcher is killed, and run a watchdog that stops the server when the
+            // app process disappears (force-stop does not kill root-owned children).
+            "PID_FILE=\"${d}ROOTFS_VIEW/root/.local/state/opencode/web-server.pid\"",
+            "chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i \\",
             "  HOME=/root USER=root LOGNAME=root SHELL=/bin/bash \\",
             "  LANG=C.UTF-8 LC_ALL=C.UTF-8 \\",
             "  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\",
             "  XDG_DATA_HOME=/root/.local/share XDG_STATE_HOME=/root/.local/state XDG_CACHE_HOME=/root/.local/opencode-root-cache TMPDIR=/root/.local/tmp \\",
             "  OPENCODE_PTY_SOCKET_DIR=\"${d}PTY_SOCKET_DIR\" \\",
             "  OPENCODE_PASSWORD=\"\$OC_PASSWORD\" HTTP_PROXY=\"\$OC_PROXY\" HTTPS_PROXY=\"\$OC_PROXY\" \\",
-            "  NO_PROXY=127.0.0.1,localhost opencode serve --hostname 127.0.0.1 --port $port",
+            "  NO_PROXY=127.0.0.1,localhost opencode serve --hostname 127.0.0.1 --port $port &",
+            "SERVER_PID=${d}!",
+            "echo \"${d}SERVER_PID\" > \"${d}PID_FILE\"",
+            "(",
+            "  while kill -0 \"${d}APP_PID\" 2>/dev/null; do sleep 5; done",
+            "  kill -TERM \"${d}SERVER_PID\" 2>/dev/null || true",
+            "  sleep 3",
+            "  kill -KILL \"${d}SERVER_PID\" 2>/dev/null || true",
+            ") &",
+            "WATCHDOG_PID=${d}!",
+            "SERVER_EXIT=0",
+            "wait \"${d}SERVER_PID\" || SERVER_EXIT=${d}?",
+            "kill \"${d}WATCHDOG_PID\" 2>/dev/null || true",
+            "rm -f \"${d}PID_FILE\"",
+            "exit ${d}SERVER_EXIT",
         ).joinToString("\n")
 
         val outerScript = listOf(
@@ -227,5 +245,41 @@ internal object WebChrootCommand {
             ),
             stdinPayload = "$password\n$proxy\n",
         )
+    }
+    /**
+     * Kill leftover root-chroot `opencode serve` processes owned by this app.
+     *
+     * Force-stopping the app does not kill root-owned processes started through `su`;
+     * without this cleanup every cold start leaks one server and its port. A live
+     * chroot server always reports /proc/<pid>/root as /mnt/rootfs (a shared name), so
+     * the app is identified by its reserved port range instead: only processes whose
+     * `--port` falls inside [portMin, portMax] are touched. Another app's chroot server
+     * on a different port is never affected.
+     */
+    fun buildStaleCleanupCommand(rootfs: String, portMin: Int, portMax: Int): String {
+        require(portMin in 1..65535) { "portMin must be between 1 and 65535" }
+        require(portMax in portMin..65535) { "portMax must be >= portMin and <= 65535" }
+        val d = '$'
+        return listOf(
+            "set -eu",
+            "ROOTFS=${NativeConsoleCommand.shellQuote(rootfs)}",
+            "PORT_MIN=$portMin",
+            "PORT_MAX=$portMax",
+            "for pid in ${d}(pgrep -f '^opencode serve' 2>/dev/null || true); do",
+            "  [ \"${d}pid\" = \"${d}${d}\" ] && continue",
+            "  PROC_ROOT=${d}(readlink /proc/${d}pid/root 2>/dev/null || true)",
+            "  if [ \"${d}PROC_ROOT\" != \"${d}ROOTFS\" ] && [ \"${d}PROC_ROOT\" != /mnt/rootfs ]; then",
+            "    continue",
+            "  fi",
+            "  PROC_ARGS=${d}(tr '\\0' ' ' < /proc/${d}pid/cmdline 2>/dev/null || true)",
+            "  PORT_VALUE=${d}(echo \"${d}PROC_ARGS\" | sed -n 's/.*--port \\([0-9][0-9]*\\).*/\\1/p')",
+            "  [ -n \"${d}PORT_VALUE\" ] || continue",
+            "  if [ \"${d}PORT_VALUE\" -ge \"${d}PORT_MIN\" ] && [ \"${d}PORT_VALUE\" -le \"${d}PORT_MAX\" ]; then",
+            "    kill -9 \"${d}pid\" 2>/dev/null || true",
+            "  fi",
+            "done",
+            "rm -f \"${d}ROOTFS/root/.local/state/opencode/web-server.pid\"",
+            "exit 0",
+        ).joinToString("\n")
     }
 }
