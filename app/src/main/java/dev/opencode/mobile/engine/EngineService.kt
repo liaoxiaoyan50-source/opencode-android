@@ -307,6 +307,7 @@ class EngineService : Service() {
         // 先杀引擎进程，再恢复尚未提交的更新备份，避免更新版进程继续使用已回滚文件。
         killQuietly(engineProcess)
         engineProcess = null
+        if (webUsesRootChroot) cleanUpStaleRootChrootServers()
         pendingUpdateBackup?.let { backup ->
             runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
         }
@@ -590,6 +591,7 @@ class EngineService : Service() {
             }
             if (!wasReady) {
                 killQuietly(proc)
+                if (webUsesRootChroot) cleanUpStaleRootChrootServers()
                 // Drain stdout/stderr before creating a failure report or retrying;
                 // otherwise the final QEMU -strace lines can be lost to a race.
                 runCatching { logPump.join() }
@@ -668,6 +670,43 @@ class EngineService : Service() {
             .start()
     }
 
+    /**
+     * Kill leftover root-chroot `opencode serve` processes owned by this app's rootfs.
+     *
+     * Runs `su` once per boot attempt. Failures are logged, never fatal: a device that
+     * denies root simply falls back to the existing PRoot path.
+     */
+    private fun cleanUpStaleRootChrootServers() {
+        if (!webUsesRootChroot) return
+        val script = runCatching {
+            WebChrootCommand.buildStaleCleanupCommand(
+                rootfs = rootfs.absolutePath,
+                portMin = OpenCodeV2.PORT_RANGE_START,
+                portMax = OpenCodeV2.PORT_RANGE_END,
+            )
+        }.getOrElse {
+            appendEngineNote("[${now()}] [root-chroot] 清理脚本构建失败: ${it.message}")
+            return
+        }
+        runCatching {
+            val proc = ProcessBuilder("su", "-c", "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(script)}")
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            // onDestroy runs on the main thread: keep this bounded.
+            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                appendEngineNote("[${now()}] [root-chroot] 残留进程清理超时")
+            } else if (proc.exitValue() != 0) {
+                appendEngineNote("[${now()}] [root-chroot] 残留进程清理退出码=${proc.exitValue()} $output".trim())
+            } else {
+                appendEngineNote("[${now()}] [root-chroot] 已清理本 App rootfs 的遗留 serve 进程")
+            }
+        }.onFailure {
+            appendEngineNote("[${now()}] [root-chroot] 残留进程清理失败: ${it.message}")
+        }
+    }
+
     /** Probe the exact Eta-style BusyBox unshare path used by the Web Chroot launcher. */
     private fun probeWebChrootCapabilities(timeoutSeconds: Long): ChrootCapabilities {
         val command = runCatching {
@@ -719,6 +758,11 @@ class EngineService : Service() {
 
     /** Start the official Web server and all PTY descendants inside one real Root Chroot. */
     private fun startRootChrootEngineProcess(port: Int): Process {
+        // Force-stop does not kill root-owned `opencode serve` children started through su.
+        // Remove any server that belongs to this app's rootfs before starting a new one,
+        // otherwise every cold start leaks a process and a port.
+        cleanUpStaleRootChrootServers()
+
         val workspaceDir = workspace
         check(workspaceDir.isDirectory || workspaceDir.mkdirs()) {
             "无法创建 OpenCode workspace: ${workspaceDir.absolutePath}"
@@ -1085,6 +1129,7 @@ class EngineService : Service() {
         appendEngineNote("[${now()}] [stop] $reason")
         killQuietly(engineProcess)
         engineProcess = null
+        if (webUsesRootChroot) cleanUpStaleRootChrootServers()
         engineJob?.cancel()
         engineJob = null
         releaseWakeLock()

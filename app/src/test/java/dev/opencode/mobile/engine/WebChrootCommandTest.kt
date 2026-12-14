@@ -51,8 +51,8 @@ class WebChrootCommandTest {
         assertTrue(script.contains("APP_STORAGE_SOURCE=\"/proc/\$APP_PID/root\$STORAGE_ROOT\""))
         assertFalse(script.contains("mount \"\$STORAGE_ROOT\" \"\$ROOTFS_VIEW/sdcard\""))
         assertTrue(script.contains("cd \"\$ROOTFS_VIEW\""))
-        assertTrue(script.contains("exec chroot \"\$ROOTFS_VIEW\""))
-        assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
+        assertTrue(script.contains("chroot \"\$ROOTFS_VIEW\""))
+        assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375 &"))
         assertTrue(script.contains("OPENCODE_PTY_SOCKET_DIR=\"\$PTY_SOCKET_DIR\""))
         assertTrue(script.contains("XDG_CACHE_HOME=/root/.local/opencode-root-cache"))
         assertTrue(script.contains("chown 0:0 \"\$ROOT_CACHE_DIR\""))
@@ -130,4 +130,31 @@ class WebChrootCommandTest {
             )
         }
     }
+    @Test
+    fun staleCleanupOnlyTargetsThisAppsReservedPortRange() {
+        val script = WebChrootCommand.buildStaleCleanupCommand(
+            rootfs = "/data/user/0/dev.opencodemobile/files/rootfs",
+            portMin = 49375,
+            portMax = 49435,
+        )
+        assertTrue(script.contains("PORT_MIN=49375"))
+        assertTrue(script.contains("PORT_MAX=49435"))
+        assertTrue(script.contains("pgrep -f '^opencode serve'"))
+        assertTrue(script.contains("readlink /proc/\$pid/root"))
+        assertTrue(script.contains("/mnt/rootfs"))
+        assertTrue(script.contains("--port"))
+        assertTrue(script.contains("kill -9"))
+        assertFalse(script.contains("pkill -f 'opencode'"), "must not kill unrelated opencode processes")
+    }
+
+    @Test
+    fun staleCleanupRejectsInvalidPortRanges() {
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            WebChrootCommand.buildStaleCleanupCommand("/rootfs", 0, 49435)
+        }
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            WebChrootCommand.buildStaleCleanupCommand("/rootfs", 49435, 49375)
+        }
+    }
+
 }
