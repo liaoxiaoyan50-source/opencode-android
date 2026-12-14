@@ -285,6 +285,11 @@ if [[ -n "$PROOT_COMMIT" ]]; then
   fi
 fi
 
+# Patch the pinned Termux fork's pointer-size bugs and unsafe mktemp() use.
+# The patcher checks exact upstream anchors and fails closed on source drift.
+python3 "$SCRIPT_DIR/patch-proot-sources.py" "$PROOT_DIR" \
+  || die "PRoot warning/security source patches failed (upstream source drift?)"
+
 # ── CI run#10 根因修复：隐式声明防御补丁（NDK r29 / clang 19 硬错误）─────────
 # 实锤（CI run#10）：src/extension/ashmem_memfd/ashmem_memfd.c 调用 strcmp/
 #   memset 但未 #include <string.h>（其 include 表仅 stdlib/signal/unistd/
@@ -506,7 +511,7 @@ fi
 #   断言方向随之反转：从「NEEDED 必须为空」改为「NEEDED 每项必须命中白名单」——
 #   这才是安全核心：libtalloc.so 等自建库一旦出现在 NEEDED 即被拒绝
 #   （它们不在白名单，且运行期会真实加载失败）。
-ALLOWED_RE='^(liblog\.so|libandroid\.so|libc\.so|libdl\.so|libm\.so|libstdc\+\+\.so|libc\+\+_shared\.so)$'
+ALLOWED_RE="^(liblog[.]so|libandroid[.]so|libc[.]so|libdl[.]so|libm[.]so|libstdc[+][+][.]so|libc[+][+]_shared[.]so)$"
 NEEDED_LIST="$("$READELF" -d "$PROOT_BIN" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF);print $NF}' || true)"
 BAD=""
 while IFS= read -r _n; do
@@ -538,3 +543,4 @@ KEEP_BUILD="${KEEP_BUILD:-0}"
 log "完成 → $JNILIBS_DIR/libproot.so + $JNILIBS_DIR/libproot-loader.so"
 log "  架构: AArch64 / PRoot 外置 loader / 半静态 / LOAD 段 Align >= 0x4000"
 log "  版本: $PROOT_REF ($PROOT_COMMIT) · talloc $TALLOC_VERSION · libandroid-shmem $SHMEM_VERSION"
+
