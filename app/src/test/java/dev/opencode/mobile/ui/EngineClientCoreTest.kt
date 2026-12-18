@@ -11,6 +11,7 @@
 package dev.opencode.mobile.ui
 
 import org.json.JSONArray
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -165,4 +166,20 @@ class EngineClientCoreTest {
         assertEquals(EndpointAvail.OK, e.listSessions)
         assertEquals(EndpointAvail.MISSING, e.renameSession)
     }
+    // ── Basic Auth origin scoping ───────────────────────────────────
+
+    @Test
+    fun `basic auth is attached only to the configured origin`() {
+        val origin = "https://opencode.example.com:8443".toHttpUrlOrNull()
+        assertTrue(shouldAttachAuth(origin, "https://opencode.example.com:8443/api/info".toHttpUrlOrNull()!!))
+        assertFalse(shouldAttachAuth(origin, "https://evil.example.com:8443/api/info".toHttpUrlOrNull()!!),
+            "不同 host 不得收到 Basic Auth")
+        assertFalse(shouldAttachAuth(origin, "https://opencode.example.com/api/info".toHttpUrlOrNull()!!),
+            "不同 port 不得收到 Basic Auth")
+        assertFalse(shouldAttachAuth(origin, "http://opencode.example.com:8443/api/info".toHttpUrlOrNull()!!),
+            "不同 scheme 不得收到 Basic Auth")
+        assertFalse(shouldAttachAuth(null, "https://opencode.example.com/api/info".toHttpUrlOrNull()!!),
+            "无效 baseUrl 时不得附加凭据")
+    }
+
 }
