@@ -321,9 +321,15 @@ class EngineClient(
      * 此前硬编码 "opencode", 导致 None 模式下用户填的用户名被静默忽略, 远程服务若用别的用户名
      * 会 401 且无从排查。
      */
+    private val authOrigin: HttpUrl? = baseUrl.toHttpUrlOrNull()
+
     private val auth = Interceptor { chain ->
+        val request = chain.request()
+        // Only send credentials to the configured origin. A redirect to a third-party host
+        // must never receive this app's Basic Auth header.
+        if (!shouldAttachAuth(authOrigin, request.url)) return@Interceptor chain.proceed(request)
         chain.proceed(
-            chain.request().newBuilder()
+            request.newBuilder()
                 .header("Authorization", Credentials.basic(username, password))
                 .build()
         )
@@ -587,3 +593,13 @@ internal class SseConnection(
         const val BACKOFF_MAX_MS = 30_000L // P1 §3.4: 30s 封顶
     }
 }
+
+/**
+ * True when [requestUrl] is the configured origin (scheme + host + port), the only place
+ * Basic Auth credentials are allowed to be sent.
+ */
+internal fun shouldAttachAuth(origin: HttpUrl?, requestUrl: HttpUrl): Boolean =
+    origin != null &&
+        requestUrl.scheme == origin.scheme &&
+        requestUrl.host == origin.host &&
+        requestUrl.port == origin.port
