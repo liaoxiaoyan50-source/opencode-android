@@ -147,6 +147,16 @@ class WebChrootCommandTest {
         assertTrue(script.contains("--port"))
         assertTrue(script.contains("kill -9"))
         assertTrue(script.contains("web-server.owner"), "cleanup must require this app's ownership marker")
+        // The marker must be probed via /proc/<pid>/root, not $PROC_ROOT: a chroot server
+        // reports /mnt/rootfs, which does not resolve from the cleanup shell's namespace.
+        assertTrue(
+            script.contains("/proc/\$pid/root/root/.local/state/opencode/web-server.owner"),
+            "ownership marker must be checked through /proc/<pid>/root across mount namespaces",
+        )
+        assertFalse(
+            script.contains("\$PROC_ROOT/root/.local/state/opencode/web-server.owner"),
+            "must not gate the owner check on the shared /mnt/rootfs alias",
+        )
         assertFalse(script.contains("pkill -f 'opencode'"), "must not kill unrelated opencode processes")
     }
 
