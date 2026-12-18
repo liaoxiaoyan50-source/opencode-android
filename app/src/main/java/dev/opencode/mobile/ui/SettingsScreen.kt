@@ -353,10 +353,11 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> 
                 Button(onClick = {
                     testing = true; testResult = null
                     scope.launch {
-                        val u = url.trim()
-                        if (u.isBlank()) testResult = "✗ 请先填地址"
-                        else {
-                            val tmp = EngineClient(u, user.ifBlank { AppController.DEFAULT_USER },
+                        val validated = AppController.validateRemoteUrl(url)
+                        if (validated == null) {
+                            testResult = "✗ 远程地址必须是合法的 https URL(回环地址除外)"
+                        } else {
+                            val tmp = EngineClient(validated, user.ifBlank { AppController.DEFAULT_USER },
                                 pass.ifBlank { KeyVault.get(context, KeyVault.REMOTE_ID) ?: "" }, scope)
                             testResult = when (val r = tmp.health()) {
                                 is ApiResult.Ok -> {
@@ -370,7 +371,11 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> 
                         testing = false
                     }
                 }, enabled = !testing) { Text(if (testing) "测试中…" else "连通测试") }
-                Button(onClick = { app.saveRemote(url, user, pass.takeIf { it.isNotBlank() }) }) { Text("保存") }
+                Button(onClick = {
+                    runCatching { app.saveRemote(url, user, pass.takeIf { it.isNotBlank() }) }
+                        .onSuccess { testResult = "✓ 已保存" }
+                        .onFailure { testResult = "✗ ${it.message}" }
+                }) { Text("保存") }
             }
             testResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }

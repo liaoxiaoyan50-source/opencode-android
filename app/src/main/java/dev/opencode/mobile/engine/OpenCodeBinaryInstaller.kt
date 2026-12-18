@@ -91,10 +91,12 @@ internal object OpenCodeBinaryInstaller {
             var newBinaryPlaced = false
             try {
                 if (target.exists()) {
+                    val previousSha = sha256OfFile(target)
                     if (!target.renameTo(previous)) {
                         throw IllegalStateException("Unable to stage previous OpenCode binary for rollback")
                     }
                     previousMoved = true
+                    File(target.parentFile, "opencode.previous.sha256").writeText(previousSha)
                 }
                 if (!temporary.renameTo(target)) {
                     throw IllegalStateException("Unable to place OpenCode binary at ${target.absolutePath}")
@@ -103,7 +105,10 @@ internal object OpenCodeBinaryInstaller {
                 if (!target.isFile || !target.canExecute()) {
                     throw IllegalStateException("Installed OpenCode binary is not executable")
                 }
-                if (previousMoved && !retainPrevious) runCatching { previous.delete() }
+                if (previousMoved && !retainPrevious) {
+                    runCatching { previous.delete() }
+                    runCatching { File(target.parentFile, "opencode.previous.sha256").delete() }
+                }
                 return if (previousMoved && retainPrevious) previous else null
             } catch (error: Throwable) {
                 temporary.delete()
@@ -141,6 +146,7 @@ internal object OpenCodeBinaryInstaller {
         if (previous != null && previous.exists() && !previous.delete()) {
             throw IllegalStateException("Unable to remove committed OpenCode binary backup")
         }
+        previous?.parentFile?.let { runCatching { File(it, "opencode.previous.sha256").delete() } }
     }
 
     /** Restore the previous binary after the newly installed CLI fails health validation. */
@@ -149,6 +155,16 @@ internal object OpenCodeBinaryInstaller {
         val expectedBackup = File(target.parentFile, "opencode.previous").canonicalFile
         require(previous.canonicalFile == expectedBackup) { "Unexpected OpenCode binary backup path" }
         require(previous.isFile) { "OpenCode rollback binary is missing" }
+        val sidecar = File(target.parentFile, "opencode.previous.sha256")
+        if (sidecar.isFile) {
+            val expected = sidecar.readText().trim()
+            if (expected.matches(Regex("^[0-9a-fA-F]{64}$"))) {
+                val actual = sha256OfFile(previous)
+                if (!actual.equals(expected, ignoreCase = true)) {
+                    throw IllegalStateException("OpenCode rollback binary digest mismatch")
+                }
+            }
+        }
         if (target.exists() && !target.delete()) {
             throw IllegalStateException("Unable to remove failed OpenCode binary before rollback")
         }
@@ -156,6 +172,9 @@ internal object OpenCodeBinaryInstaller {
             throw IllegalStateException("Unable to restore previous OpenCode binary")
         }
     }
+
+    private fun sha256OfFile(file: File): String =
+        sha256 { file.inputStream() }
 
     private fun sha256(openStream: () -> InputStream): String {
         val digest = MessageDigest.getInstance("SHA-256")

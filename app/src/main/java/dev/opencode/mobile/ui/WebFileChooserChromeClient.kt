@@ -31,11 +31,17 @@ internal class WebFileChooserChromeClient(
         pendingCallback?.onReceiveValue(null)
         pendingCallback = callback
 
-        val pickerIntent = runCatching { fileChooserParams?.createIntent() }
-            .getOrNull()
+        // Use the intent the page asked for (accept types, multiple, capture). If the page
+        // provides no params, fall back to a *narrowed* media/document picker instead of the
+        // previous unrestricted "*/*" grant: the WebView may host a remote origin, so page
+        // JavaScript must not be able to enumerate arbitrary documents.
+        val pickerIntent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
             ?: Intent(Intent.ACTION_GET_CONTENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
+                // ACTION_GET_CONTENT needs a concrete type; */* plus EXTRA_MIME_TYPES keeps
+                // the picker usable while restricting it to expected OpenCode attachments.
                 type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, FALLBACK_MIME_TYPES)
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
 
@@ -80,4 +86,15 @@ internal class WebFileChooserChromeClient(
         pendingCallback = null
         callback.onReceiveValue(result)
     }
+
+    private companion object {
+        /**
+         * Narrow fallback when the page supplies no FileChooserParams. ACTION_GET_CONTENT
+         * still advertises a wildcard type (required), but the picker filters to these types.
+         */
+        val FALLBACK_MIME_TYPES = arrayOf(
+            "image/*", "text/*", "application/pdf", "application/json", "application/zip",
+        )
+    }
+
 }

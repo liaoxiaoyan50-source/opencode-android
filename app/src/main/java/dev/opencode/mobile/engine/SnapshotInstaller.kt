@@ -148,6 +148,11 @@ data class SnapshotManifest(
     val engineFile: String? = null,
     val engineSha256: String? = null,
     val engineSize: Long = 0L,
+    /**
+     * Release tag that publishes these assets (for example "v1.0.3"). Stamped by CI on tag
+     * builds; lite uses it to build the download URL instead of guessing from versionName.
+     */
+    val releaseTag: String = "",
 )
 
 /** 安装进度: phase 用于 UI 分段展示(校验/解压/收尾) */
@@ -163,6 +168,8 @@ class SnapshotInstaller(
      *  [public] 供测试读取锚点路径(如 metaFile); 生产代码不应使用。 */
     internal val dirs: Dirs,
     private val deleteTree: (File) -> Boolean = File::deleteRecursivelyNoFollowLinks,
+    private val maxExtractedBytes: Long = MAX_EXTRACTED_BYTES,
+    private val maxEntryCount: Long = MAX_ENTRY_COUNT,
 ) {
     /**
      * [可测性重构 PR7] 目录锚点集中一处。
@@ -309,30 +316,60 @@ class SnapshotInstaller(
         try {
             // [1c] 解压。canonical root 与 64 KiB 缓冲区整包复用，减少文件级重复开销。
             var files = 0L
+            var extractedBytes = 0L
             val canonicalRoot = tmpDir.canonicalFile
             val extractionBuffer = ByteArray(64 * 1024)
+
+            fun ensureInsideRoot(path: File, label: String) {
+                val canonical = path.canonicalFile
+                val inside = canonical == canonicalRoot ||
+                    canonical.path.startsWith(canonicalRoot.path + File.separator)
+                if (!inside) throw SecurityException("快照包含非法$label: ${path.path}")
+            }
+
+            fun ensureParentInsideRoot(target: File) {
+                target.parentFile?.let { parent ->
+                    if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+                        throw IllegalStateException("无法创建快照目录: ${parent.absolutePath}")
+                    }
+                    ensureInsideRoot(parent, "父目录")
+                }
+            }
+
+            fun deleteIfSymlink(path: File) {
+                if (Files.isSymbolicLink(path.toPath())) {
+                    Files.deleteIfExists(path.toPath())
+                }
+            }
+
             openStream().use { raw ->
                 val gz = GZIPInputStream(raw.buffered(1 shl 16))
                 TarArchiveInputStream(gz).use { tar ->
                     while (true) {
                         val entry = tar.nextTarEntry ?: break
-                        val target = File(canonicalRoot, entry.name).canonicalFile
-                        val insideRoot = target == canonicalRoot ||
-                            target.path.startsWith(canonicalRoot.path + File.separator)
-                        if (!insideRoot) {
-                            throw SecurityException("快照包含非法路径: ${entry.name}")
+                        files += 1
+                        if (files > maxEntryCount) {
+                            throw IllegalStateException("快照条目数超过上限 $maxEntryCount")
                         }
+                        val target = File(canonicalRoot, entry.name).canonicalFile
+                        ensureInsideRoot(target, "路径: ${entry.name}")
                         if (entry.isDirectory) {
+                            // A root entry ("." or "./") resolves to the staging root itself;
+                            // its parent is outside the root by design, so only child
+                            // directories need the parent containment check.
+                            if (target != canonicalRoot) ensureParentInsideRoot(target)
+                            deleteIfSymlink(target)
                             target.mkdirs()
                             continue
                         }
                         // Restore Ubuntu symlinks/hardlinks instead of creating empty files.
                         when {
                             entry.isSymbolicLink -> {
-                                target.parentFile?.mkdirs()
+                                ensureParentInsideRoot(target)
+                                deleteIfSymlink(target)
                                 if (target.exists()) target.delete()
-                                java.nio.file.Files.createSymbolicLink(
-                                    target.toPath(), java.nio.file.Paths.get(entry.linkName))
+                                Files.createSymbolicLink(
+                                    target.toPath(), Paths.get(entry.linkName))
                                 continue
                             }
                             entry.isLink -> {
@@ -341,35 +378,47 @@ class SnapshotInstaller(
                                 // linkName such as ../../host-file could link host-visible files
                                 // into the app-owned guest rootfs.
                                 val src = File(canonicalRoot, entry.linkName).canonicalFile
-                                val sourceInsideRoot = src == canonicalRoot ||
-                                    src.path.startsWith(canonicalRoot.path + File.separator)
-                                if (!sourceInsideRoot) {
-                                    throw SecurityException("快照硬链接源路径越界: ${entry.linkName}")
-                                }
+                                ensureInsideRoot(src, "硬链接源路径: ${entry.linkName}")
                                 if (!src.isFile) {
                                     throw IllegalStateException("快照硬链接源文件不存在或不是普通文件: ${entry.linkName}")
                                 }
-                                target.parentFile?.mkdirs()
+                                ensureParentInsideRoot(target)
+                                deleteIfSymlink(target)
                                 if (target.exists() && !target.delete()) {
                                     throw IllegalStateException("无法覆盖快照硬链接目标: ${target.absolutePath}")
                                 }
-                                runCatching { java.nio.file.Files.createLink(target.toPath(), src.toPath()) }
+                                runCatching { Files.createLink(target.toPath(), src.toPath()) }
                                     .onFailure { src.copyTo(target, overwrite = true) }
                                 continue
                             }
                             entry.isCharacterDevice || entry.isBlockDevice || entry.isFIFO -> continue
                         }
 
-                        target.parentFile?.mkdirs()
+                        val entrySize = entry.size.coerceAtLeast(0L)
+                        if (extractedBytes + entrySize > maxExtractedBytes) {
+                            throw IllegalStateException("快照解压后体积超过上限 $maxExtractedBytes 字节")
+                        }
+                        val usable = canonicalRoot.usableSpace
+                        if (usable > 0 && entrySize > usable) {
+                            throw IllegalStateException(
+                                "存储空间不足：需要 $entrySize 字节，剩余 $usable 字节"
+                            )
+                        }
+                        ensureParentInsideRoot(target)
+                        deleteIfSymlink(target)
                         java.io.FileOutputStream(target).use { out ->
                             while (true) {
                                 val n = tar.read(extractionBuffer)
                                 if (n < 0) break
+                                extractedBytes += n
+                                if (extractedBytes > maxExtractedBytes) {
+                                    throw IllegalStateException("快照解压后体积超过上限 $maxExtractedBytes 字节")
+                                }
                                 out.write(extractionBuffer, 0, n)
                             }
                         }
                         chmod(target, entry.mode)
-                        if (++files % 512L == 0L) onProgress(InstallProgress.Extracting(files.toInt()))
+                        if (files % 512L == 0L) onProgress(InstallProgress.Extracting(files.toInt()))
                     }
                 }
             }
@@ -423,9 +472,23 @@ class SnapshotInstaller(
 
     /** Write metadata inside staging; only checksummed values from the manifest are persisted. */
     private fun writeReadyMetadata(directory: File, manifest: SnapshotManifest?) {
+        fun jsonString(value: String): String = buildString {
+            append('"')
+            for (ch in value) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch >= ' ') append(ch)
+                }
+            }
+            append('"')
+        }
         val fields = mutableListOf(
-            "\"snapshotVersion\":\"${manifest?.snapshotVersion ?: "unknown"}\"",
-            "\"ocVersion\":\"${manifest?.ocVersion ?: "unknown"}\"",
+            "\"snapshotVersion\":${jsonString(manifest?.snapshotVersion ?: "unknown")}",
+            "\"ocVersion\":${jsonString(manifest?.ocVersion ?: "unknown")}",
             "\"state\":\"ready\"",
         )
         manifest?.sha256?.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }?.let {
@@ -446,7 +509,13 @@ class SnapshotInstaller(
         keep.forEach { rel ->
             val src = File(oldRootfs, rel)
             val dst = File(newRootfs, rel)
-            if (src.exists()) { dst.parentFile?.mkdirs(); src.copyRecursively(dst, overwrite = true) }
+            // Kotlin's copyRecursively follows directory symlinks: an old rootfs entry that
+            // points at /sdcard would be walked and its real contents copied into the new
+            // rootfs. Copy without following links; symlinks are recreated as links.
+            if (Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                dst.parentFile?.mkdirs()
+                copyTreeNoFollowLinks(src.toPath(), dst.toPath())
+            }
         }
     }
 
@@ -474,6 +543,10 @@ class SnapshotInstaller(
     }
 
     companion object {
+        /** Hard budget for extracted snapshot data. A normal Ubuntu rootfs is ~500 MB. */
+        private const val MAX_EXTRACTED_BYTES = 2L * 1024L * 1024L * 1024L
+        private const val MAX_ENTRY_COUNT = 250_000L
+
         /** full 变体: 从 assets 打开快照流 */
         fun fromAssets(context: Context, assetPath: String): () -> InputStream =
             { context.assets.open(assetPath) }
@@ -481,6 +554,50 @@ class SnapshotInstaller(
         /** lite 变体: 从下载缓存打开快照流 */
         fun fromDownload(file: File): () -> InputStream = { file.inputStream() }
     }
+}
+
+/**
+ * Copy [source] to [target] without ever traversing a symbolic link.
+ *
+ * Symlinks are recreated as links (pointing at the same raw target) rather than followed;
+ * devices, sockets and FIFOs are skipped. This keeps rootfs migrations from copying arbitrary
+ * external content (such as shared-storage photos) into the new app-private rootfs.
+ */
+internal fun copyTreeNoFollowLinks(source: Path, target: Path) {
+    if (Files.isSymbolicLink(source)) {
+        target.parent?.let { Files.createDirectories(it) }
+        Files.deleteIfExists(target)
+        Files.createSymbolicLink(target, Files.readSymbolicLink(source))
+        return
+    }
+    if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) return
+        target.parent?.let { Files.createDirectories(it) }
+        Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        return
+    }
+    Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val relative = source.relativize(dir)
+            val out = if (relative.toString().isEmpty()) target else target.resolve(relative)
+            Files.createDirectories(out)
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val out = target.resolve(source.relativize(file))
+            out.parent?.let { Files.createDirectories(it) }
+            Files.deleteIfExists(out)
+            if (attrs.isSymbolicLink) {
+                Files.createSymbolicLink(out, Files.readSymbolicLink(file))
+            } else if (attrs.isRegularFile) {
+                Files.copy(file, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = throw exc
+    })
 }
 
 // 上面 chmod 里用到的简写别名, 避免 import 冲突

@@ -273,6 +273,18 @@ jobs:
           TEST_LOG_FILE: unit-test.log
         run: bash scripts/gradle-test-retry.sh ./gradlew :app:compileLiteDebugKotlin :app:testLiteDebugUnitTest --stacktrace
 
+      - name: Upload unit-test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: v2-unit-test-logs-${{ github.run_id }}
+          path: |
+            unit-test.log
+            app/build/reports/tests/testLiteDebugUnitTest/
+            app/build/test-results/testLiteDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # ② job_android: 原生两库 NDK 编译 + 双变体签名 APK
   job_android:
     needs: job_snapshot
@@ -461,6 +473,14 @@ jobs:
           # [G-8] 落成 .tgz 而非 .tar.gz: AAPT2 会自动解压 .gz 资产并去掉后缀
           # (打包成 oc-ubuntu-arm64.tar 未压缩) → app 按原名 assets.open 找不到 →
           # 误回退 lite 网络下载而失败。.tgz 不被 AAPT 特殊处理。
+          # Stamp the release tag on tag builds so lite never guesses the asset URL from
+          # versionName (a branch build had versionName 1.0.0 while the release moved on,
+          # making lite fetch stale assets and fail SHA-256). Branch/PR builds leave the
+          # field absent and lite falls back to the legacy v{versionName} URL.
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ -n "${GITHUB_REF_NAME}" ]; then
+            jq --arg tag "${GITHUB_REF_NAME}" '. + {releaseTag: $tag}' dist/manifest.json \
+              > dist/manifest.json.tmp && mv dist/manifest.json.tmp dist/manifest.json
+          fi
           cp dist/oc-ubuntu-arm64.tar.gz app/src/full/assets/snapshot/oc-ubuntu-arm64.tgz
           cp dist/opencode-linux-arm64.tar.gz app/src/full/assets/snapshot/opencode-linux-arm64.tgz
           cp dist/manifest.json app/src/full/assets/snapshot/

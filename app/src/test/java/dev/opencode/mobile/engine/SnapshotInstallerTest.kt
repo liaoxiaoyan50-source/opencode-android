@@ -31,6 +31,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -434,6 +435,60 @@ class SnapshotInstallerTest {
         assertEquals("v-current", recoveryInstaller.installedVersion())
         assertEquals("current", File(rootfs, "marker").readText())
         assertTrue(backup.isDirectory, "failed cleanup must preserve the old backup")
+    }
+
+    @Test
+    fun `upgrade migration does not follow symlinks into external storage`() = runTest {
+        val tar1 = makeTarGz(mapOf("marker" to "old"))
+        install({ ByteArrayInputStream(tar1) }, manifestOf(tar1, "v-old-migrate"))
+
+        // Simulate an old rootfs where root/.local/share/opencode contains a symlink
+        // pointing at shared storage (the data-loss shape from PR#5).
+        val shared = File(base.parentFile, "${base.name}-migrate-shared").apply { mkdirs() }
+        File(shared, "photo.jpg").writeText("KEEP-ME")
+        val sessionDir = File(installer.rootfsDir, "root/.local/share/opencode")
+        sessionDir.mkdirs()
+        File(sessionDir, "opencode.db").writeText("SESSION-DATA")
+        val link = File(sessionDir, "sdcard-link")
+        Files.createSymbolicLink(link.toPath(), shared.toPath())
+
+        val tar2 = makeTarGz(mapOf("marker" to "new"))
+        install({ ByteArrayInputStream(tar2) }, manifestOf(tar2, "v-new-migrate"))
+
+        assertEquals("SESSION-DATA",
+            File(installer.rootfsDir, "root/.local/share/opencode/opencode.db").readText(),
+            "真实会话库必须保留")
+        val migratedLink = File(installer.rootfsDir, "root/.local/share/opencode/sdcard-link")
+        assertTrue(Files.isSymbolicLink(migratedLink.toPath()),
+            "符号链接必须原样复制为链接")
+        val migratedDir = File(installer.rootfsDir, "root/.local/share/opencode")
+        assertFalse(File(migratedDir, "sdcard-link/photo.jpg").exists() &&
+            !Files.isSymbolicLink(File(migratedDir, "sdcard-link").toPath()),
+            "不得跟随符号链接把外部相册内容复制进新 rootfs")
+        assertEquals("KEEP-ME", File(shared, "photo.jpg").readText(), "外部文件必须保持不变")
+        shared.deleteRecursively()
+    }
+
+    @Test
+    fun `copyTreeNoFollowLinks recreates symlinks instead of traversing them`() {
+        val src = File(base, "src").apply { mkdirs() }
+        val dst = File(base, "dst")
+        val external = File(base, "external").apply { mkdirs() }
+        File(external, "secret.txt").writeText("SECRET")
+        File(src, "plain.txt").writeText("HELLO")
+        Files.createSymbolicLink(File(src, "link").toPath(), external.toPath())
+
+        copyTreeNoFollowLinks(src.toPath(), dst.toPath())
+
+        assertEquals("HELLO", File(dst, "plain.txt").readText())
+        val copiedLink = File(dst, "link")
+        assertTrue(Files.isSymbolicLink(copiedLink.toPath()), "符号链接应保持为链接, 不能被展开成目录")
+        assertEquals(external.toPath(), Files.readSymbolicLink(copiedLink.toPath()),
+            "链接目标必须原样保留(相对/绝对语义不变)")
+        // The link still resolves, but nothing was *copied* into the tree: traversal would
+        // have materialized a real "link/" directory containing secret.txt.
+        assertFalse(File(dst, "link").isDirectory && !Files.isSymbolicLink(copiedLink.toPath()))
+        assertEquals("SECRET", File(external, "secret.txt").readText(), "外部文件不得被改动")
     }
 
 }
