@@ -259,8 +259,13 @@ internal object WebChrootCommand {
             "  if [ \"${d}PROC_ROOT\" != \"${d}ROOTFS\" ] && [ \"${d}PROC_ROOT\" != /mnt/rootfs ]; then",
             "    continue",
             "  fi",
-            // Require this app's ownership marker (visible through the live chroot root).
-            "  if [ ! -f \"${d}PROC_ROOT/root/.local/state/opencode/web-server.owner\" ]; then",
+            // Require this app's ownership marker. It must be probed through /proc/<pid>/root:
+            // a chroot server reports PROC_ROOT as the shared alias /mnt/rootfs, which only
+            // resolves inside that server's own mount namespace. Referencing $PROC_ROOT/...
+            // from this cleanup shell's namespace therefore never finds the marker, so every
+            // stale server would silently survive cleanup. /proc/<pid>/root reaches the dead
+            // process's root in its namespace and works even after the old rootfs was renamed.
+            "  if [ ! -f \"/proc/${d}pid/root/root/.local/state/opencode/web-server.owner\" ]; then",
             "    continue",
             "  fi",
             "  PROC_ARGS=${d}(tr '\\0' ' ' < /proc/${d}pid/cmdline 2>/dev/null || true)",
