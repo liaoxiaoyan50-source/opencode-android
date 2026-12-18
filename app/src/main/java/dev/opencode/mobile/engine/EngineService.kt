@@ -391,6 +391,14 @@ class EngineService : Service() {
         runCatching { installer.recoverInterruptedInstall() }
             .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
 
+        // Only after recovery has settled does a leftover rootfs.old* become a genuine, dead
+        // backup. Reclaim it with root (the app UID cannot unlink the root-owned chroot cache,
+        // so every upgrade would otherwise leak ~474 MiB). Guard on a ready current rootfs so
+        // we never remove a backup that recovery still needs.
+        if (webUsesRootChroot && installer.installedVersion() != null) {
+            purgeStaleBackupsWithRoot()
+        }
+
         // 进程被系统直接杀掉时 onDestroy 可能不会运行；遗留备份代表 CLI 更新尚未提交。
         if (shouldRecoverPendingCliUpdate(reason) && OpenCodeBinaryInstaller.recoverPendingUpdate(rootfs)) {
             // A previous in-process update may have left this reference in a surviving Service.
@@ -427,6 +435,12 @@ class EngineService : Service() {
                     "assets/snapshot/manifest.json 缺失或 schemaVersion!=1(P1 §3.1: 需升级 App)")
             runCatching { installSnapshot(manifest) }
                 .onFailure { return fail("快照安装失败", it.stackTraceToString()) }
+            // install() renamed the previous rootfs to rootfs.old and only best-effort deleted
+            // it as the app UID, which cannot unlink the root-owned chroot cache. Reclaim the
+            // freshly created backup with root now that the new rootfs is committed.
+            if (webUsesRootChroot && installer.installedVersion() != null) {
+                purgeStaleBackupsWithRoot()
+            }
         }
 
         // 步骤2: oc-auth 注入目录写入(P1 §3.5 配置唯一写入者原则: App 是 auth.json 与
@@ -769,6 +783,46 @@ class EngineService : Service() {
             runCatching { future.get(CLEANUP_TIMEOUT_SECONDS + 2, TimeUnit.SECONDS) }
                 .onFailure { appendEngineNote("[${now()}] [root-chroot] 清理任务等待超时: ${it.message}") }
         }
+    }
+
+    /**
+     * Delete leftover snapshot backups (rootfs.old and rootfs.old.<timestamp>) with root.
+     *
+     * The chroot server writes root-owned cache under root/.local/opencode-root-cache, which
+     * the app UID cannot unlink, so a post-upgrade deleteRecursivelyNoFollowLinks() always
+     * leaves ~474 MiB behind and every later upgrade parks yet another copy. Removing them
+     * here (real UID 0, current rootfs already ready, stale servers reaped) keeps only the
+     * live rootfs. Best-effort and non-fatal: a failure just logs and retries next boot.
+     */
+    private fun purgeStaleBackupsWithRoot() {
+        val base = filesDir.absolutePath
+        val script = listOf(
+            "set -eu",
+            "BASE=${NativeConsoleCommand.shellQuote(base)}",
+            "for d in \"${'$'}BASE\"/rootfs.old \"${'$'}BASE\"/rootfs.old.*; do",
+            "  [ -e \"${'$'}d\" ] || continue",
+            "  case \"${'$'}d\" in \"${'$'}BASE\"/rootfs.old|\"${'$'}BASE\"/rootfs.old.*) ;; *) continue ;; esac",
+            "  rm -rf \"${'$'}d\" 2>/dev/null || true",
+            "done",
+            "exit 0",
+        ).joinToString("\n")
+        val future = cleanupExecutor.submit {
+            runCatching {
+                val proc = ProcessBuilder(
+                    "su", "-c", "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(script)}"
+                ).redirectErrorStream(true).start()
+                val finished = proc.waitFor(CLEANUP_TIMEOUT_SECONDS * 4, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    runCatching { proc.waitFor(1, TimeUnit.SECONDS) }
+                    appendEngineNote("[${now()}] [root-chroot] 旧快照备份清理超时")
+                }
+            }.onFailure {
+                appendEngineNote("[${now()}] [root-chroot] 旧快照备份清理失败: ${it.message}")
+            }
+        }
+        runCatching { future.get(CLEANUP_TIMEOUT_SECONDS * 4 + 2, TimeUnit.SECONDS) }
+            .onFailure { appendEngineNote("[${now()}] [root-chroot] 旧快照备份清理等待超时: ${it.message}") }
     }
 
     /** Probe the exact Eta-style BusyBox unshare path used by the Web Chroot launcher. */
