@@ -354,8 +354,11 @@ class SnapshotInstaller(
                         val target = File(canonicalRoot, entry.name).canonicalFile
                         ensureInsideRoot(target, "路径: ${entry.name}")
                         if (entry.isDirectory) {
+                            // A root entry ("." or "./") resolves to the staging root itself;
+                            // its parent is outside the root by design, so only child
+                            // directories need the parent containment check.
+                            if (target != canonicalRoot) ensureParentInsideRoot(target)
                             deleteIfSymlink(target)
-                            ensureParentInsideRoot(target)
                             target.mkdirs()
                             continue
                         }
