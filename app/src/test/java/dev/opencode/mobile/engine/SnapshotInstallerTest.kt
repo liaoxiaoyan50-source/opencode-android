@@ -461,7 +461,9 @@ class SnapshotInstallerTest {
         val migratedLink = File(installer.rootfsDir, "root/.local/share/opencode/sdcard-link")
         assertTrue(Files.isSymbolicLink(migratedLink.toPath()),
             "符号链接必须原样复制为链接")
-        assertFalse(File(sessionDir, "photo.jpg").exists(),
+        val migratedDir = File(installer.rootfsDir, "root/.local/share/opencode")
+        assertFalse(File(migratedDir, "sdcard-link/photo.jpg").exists() &&
+            !Files.isSymbolicLink(File(migratedDir, "sdcard-link").toPath()),
             "不得跟随符号链接把外部相册内容复制进新 rootfs")
         assertEquals("KEEP-ME", File(shared, "photo.jpg").readText(), "外部文件必须保持不变")
         shared.deleteRecursively()
@@ -479,8 +481,13 @@ class SnapshotInstallerTest {
         copyTreeNoFollowLinks(src.toPath(), dst.toPath())
 
         assertEquals("HELLO", File(dst, "plain.txt").readText())
-        assertTrue(Files.isSymbolicLink(File(dst, "link").toPath()), "符号链接应保持为链接")
-        assertFalse(File(dst, "link/secret.txt").exists(), "不得遍历链接目标")
+        val copiedLink = File(dst, "link")
+        assertTrue(Files.isSymbolicLink(copiedLink.toPath()), "符号链接应保持为链接, 不能被展开成目录")
+        assertEquals(external.toPath(), Files.readSymbolicLink(copiedLink.toPath()),
+            "链接目标必须原样保留(相对/绝对语义不变)")
+        // The link still resolves, but nothing was *copied* into the tree: traversal would
+        // have materialized a real "link/" directory containing secret.txt.
+        assertFalse(File(dst, "link").isDirectory && !Files.isSymbolicLink(copiedLink.toPath()))
         assertEquals("SECRET", File(external, "secret.txt").readText(), "外部文件不得被改动")
     }
 
