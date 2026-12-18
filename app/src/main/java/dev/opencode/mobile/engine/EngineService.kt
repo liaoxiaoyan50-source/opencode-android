@@ -353,6 +353,40 @@ class EngineService : Service() {
     }
 
     private suspend fun bootSequenceInner(reason: EngineBootReason) {
+        // Probe the Web backend and reap leftover root-chroot servers BEFORE any snapshot
+        // directory is renamed or deleted below. force-stopping the app and installing an App
+        // upgrade terminate THIS process but not the root-owned `su` server child, which keeps
+        // the CURRENT rootfs mounted. If cleanup ran later (after install), install() would
+        // already have renamed the live rootfs to rootfs.old and then partially deleted it —
+        // dropping the app-owned web-server.owner marker — so the stale server could never be
+        // identified again and would leak forever from a half-deleted tree. Running it first
+        // also lets us abort before mutating the rootfs when root is granted but chroot is not.
+        val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
+        val rootProbeTimedOut = rootCapabilities.diagnostic?.contains("探测超时") == true
+        if (!rootCapabilities.available && (rootCapabilities.isRoot || rootProbeTimedOut)) {
+            return fail(
+                "KernelSU Root Chroot 不可用，已阻止降级到 PRoot",
+                rootCapabilities.statusMessage + "\n" +
+                    "检测到真实 UID 0，但无法建立并验证独立 mount namespace；为避免 Web Bash 再次以普通 Android UID 运行，本次启动已停止。",
+            )
+        }
+        webUsesRootChroot = rootCapabilities.available
+        webRootChrootStatus = if (webUsesRootChroot) {
+            "KernelSU BusyBox unshare 已创建并通过独立 mount namespace、Root capabilities 和临时挂载验证。"
+        } else {
+            rootCapabilities.statusMessage
+        }
+        if (webUsesRootChroot) {
+            currentMode = ExecMode.DIRECT
+            appendEngineNote(
+                "[${now()}] [preflight] WEB_BACKEND=KERNELSU_ROOT_CHROOT uid=0 " +
+                    "CapEff=${rootCapabilities.effectiveCapabilitiesHex ?: "unknown"}"
+            )
+            // The owner marker still lives in the current rootfs at this point, so this
+            // reliably reaps any server left running by a force-stop or a previous App process.
+            cleanUpStaleRootChrootServers(waitForCompletion = true)
+        }
+
         // Restore/clean any interrupted rootfs directory swap before CLI rollback or install checks.
         runCatching { installer.recoverInterruptedInstall() }
             .onFailure { return fail("快照恢复失败", it.stackTraceToString()) }
@@ -400,30 +434,10 @@ class EngineService : Service() {
         runCatching { writeOcAuth() }
             .onFailure { return fail("oc-auth 注入失败", it.stackTraceToString()) }
 
-        // Prefer a real KernelSU Root Chroot for the official Web server. PRoot remains
-        // the compatibility backend only when the device cannot prove UID 0 + private mounts.
-        val rootCapabilities = probeWebChrootCapabilities(timeoutSeconds = 20)
-        val rootProbeTimedOut = rootCapabilities.diagnostic?.contains("探测超时") == true
-        if (!rootCapabilities.available && (rootCapabilities.isRoot || rootProbeTimedOut)) {
-            return fail(
-                "KernelSU Root Chroot 不可用，已阻止降级到 PRoot",
-                rootCapabilities.statusMessage + "\n" +
-                    "检测到真实 UID 0，但无法建立并验证独立 mount namespace；为避免 Web Bash 再次以普通 Android UID 运行，本次启动已停止。",
-            )
-        }
-        webUsesRootChroot = rootCapabilities.available
-        webRootChrootStatus = if (webUsesRootChroot) {
-            "KernelSU BusyBox unshare 已创建并通过独立 mount namespace、Root capabilities 和临时挂载验证。"
-        } else {
-            rootCapabilities.statusMessage
-        }
-        if (webUsesRootChroot) {
-            currentMode = ExecMode.DIRECT
-            appendEngineNote(
-                "[${now()}] [preflight] WEB_BACKEND=KERNELSU_ROOT_CHROOT uid=0 " +
-                    "CapEff=${rootCapabilities.effectiveCapabilitiesHex ?: "unknown"}"
-            )
-        } else {
+        // PRoot remains the compatibility backend only when the device cannot prove UID 0 +
+        // private mounts. The probe and webUsesRootChroot were resolved at the top of this
+        // function, before any rootfs mutation, so here we only handle the fallback setup.
+        if (!webUsesRootChroot) {
             appendEngineNote(
                 "[${now()}] [preflight] WEB_BACKEND=PROOT_FALLBACK root_chroot_unavailable=" +
                     webRootChrootStatus.replace('\n', ' ')
