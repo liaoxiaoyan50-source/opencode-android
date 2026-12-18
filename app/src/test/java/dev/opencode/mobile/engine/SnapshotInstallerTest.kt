@@ -491,4 +491,25 @@ class SnapshotInstallerTest {
         assertEquals("SECRET", File(external, "secret.txt").readText(), "外部文件不得被改动")
     }
 
+    @Test
+    fun `copyTreeNoFollowLinks reports unreadable entries instead of failing`() {
+        val src = File(base, "srcdir").apply { mkdirs() }
+        val dst = File(base, "dstdir")
+        val readable = File(src, "readable.txt").apply { writeText("OK") }
+        val locked = File(src, "locked.db").apply { writeText("SECRET") }
+        locked.setReadable(false, false)
+
+        val skipped = mutableListOf<String>()
+        try {
+            copyTreeNoFollowLinks(src.toPath(), dst.toPath(), skipped)
+            assertEquals("OK", File(dst, "readable.txt").readText(), "可读文件必须复制成功")
+            if (!locked.canRead()) {
+                assertTrue(skipped.any { it.contains("locked.db") },
+                    "不可读文件必须记录为跳过而非中断迁移: $skipped")
+            }
+        } finally {
+            locked.setReadable(true, false)
+        }
+    }
+
 }

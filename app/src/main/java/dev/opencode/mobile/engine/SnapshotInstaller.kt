@@ -514,7 +514,11 @@ class SnapshotInstaller(
             // rootfs. Copy without following links; symlinks are recreated as links.
             if (Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 dst.parentFile?.mkdirs()
-                copyTreeNoFollowLinks(src.toPath(), dst.toPath())
+                val skipped = mutableListOf<String>()
+                copyTreeNoFollowLinks(src.toPath(), dst.toPath(), skipped)
+                // Migration is best-effort: unreadable (root-owned) session files stay in the
+                // old rootfs backup; surface the skip list in the engine log for diagnosis.
+                skipped.forEach { println("[snapshot] migration skipped $it") }
             }
         }
     }
@@ -563,7 +567,14 @@ class SnapshotInstaller(
  * devices, sockets and FIFOs are skipped. This keeps rootfs migrations from copying arbitrary
  * external content (such as shared-storage photos) into the new app-private rootfs.
  */
-internal fun copyTreeNoFollowLinks(source: Path, target: Path) {
+internal fun copyTreeNoFollowLinks(
+    source: Path,
+    target: Path,
+    skipped: MutableList<String>? = null,
+) {
+    fun skip(path: Path, reason: String) {
+        skipped?.add("$path ($reason)")
+    }
     if (Files.isSymbolicLink(source)) {
         target.parent?.let { Files.createDirectories(it) }
         Files.deleteIfExists(target)
@@ -573,30 +584,39 @@ internal fun copyTreeNoFollowLinks(source: Path, target: Path) {
     if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) return
         target.parent?.let { Files.createDirectories(it) }
-        Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        runCatching { Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            .onFailure { skip(source, it.javaClass.simpleName) }
         return
     }
     Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
         override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
             val relative = source.relativize(dir)
             val out = if (relative.toString().isEmpty()) target else target.resolve(relative)
-            Files.createDirectories(out)
+            runCatching { Files.createDirectories(out) }
+                .onFailure { skip(dir, it.javaClass.simpleName) }
             return FileVisitResult.CONTINUE
         }
 
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
             val out = target.resolve(source.relativize(file))
-            out.parent?.let { Files.createDirectories(it) }
-            Files.deleteIfExists(out)
-            if (attrs.isSymbolicLink) {
-                Files.createSymbolicLink(out, Files.readSymbolicLink(file))
-            } else if (attrs.isRegularFile) {
-                Files.copy(file, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            }
+            runCatching { out.parent?.let { Files.createDirectories(it) } }
+            runCatching { Files.deleteIfExists(out) }
+            runCatching {
+                if (attrs.isSymbolicLink) {
+                    Files.createSymbolicLink(out, Files.readSymbolicLink(file))
+                } else if (attrs.isRegularFile) {
+                    Files.copy(file, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            }.onFailure { skip(file, it.javaClass.simpleName) }
             return FileVisitResult.CONTINUE
         }
 
-        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = throw exc
+        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+            // Root-owned session files in the old rootfs may be unreadable by the app UID.
+            // Migration is best-effort: skip and keep the new snapshot installable.
+            skip(file, exc.javaClass.simpleName)
+            return FileVisitResult.CONTINUE
+        }
     })
 }
 
