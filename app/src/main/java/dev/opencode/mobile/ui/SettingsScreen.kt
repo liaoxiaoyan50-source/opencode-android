@@ -139,6 +139,13 @@ object KeyVault {
     fun get(context: Context, id: String): String? =
         prefs(context).getString(id, null)?.let { unseal(it) }
 
+    /**
+     * Presence check that never touches the Keystore cipher: safe to call during composition
+     * where a hardware-backed decrypt could jank the frame.
+     */
+    fun has(context: Context, id: String): Boolean =
+        prefs(context).getString(id, null) != null
+
     fun remove(context: Context, id: String) = prefs(context).edit().remove(id).apply()
 
     /** 已存 Provider id 列表(不含远程密码槽; 仅 id 可展示, 密钥值永不回显) */
@@ -344,7 +351,7 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> 
             Text("自建服务若改过认证用户名, 在此填写; 留空则用 ${AppController.DEFAULT_USER}",
                 style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(),
-                label = { Text(if (KeyVault.get(context, KeyVault.REMOTE_ID) != null) "密码(已加密存储, 留空=保留)" else "密码") },
+                label = { Text(if (KeyVault.has(context, KeyVault.REMOTE_ID)) "密码(已加密存储, 留空=保留)" else "密码") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(14.dp))
             Text("密码经 AndroidKeyStore AES-256-GCM 加密存储, 文件系统与 dumpsys 无明文(M2-5)",
                 style = MaterialTheme.typography.bodySmall)
@@ -357,8 +364,11 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> 
                         if (validated == null) {
                             testResult = "✗ 远程地址必须是合法的 https URL(回环地址除外)"
                         } else {
+                            val effectivePassword = if (pass.isBlank()) {
+                                withContext(Dispatchers.IO) { KeyVault.get(context, KeyVault.REMOTE_ID) ?: "" }
+                            } else pass
                             val tmp = EngineClient(validated, user.ifBlank { AppController.DEFAULT_USER },
-                                pass.ifBlank { KeyVault.get(context, KeyVault.REMOTE_ID) ?: "" }, scope)
+                                effectivePassword, scope)
                             testResult = when (val r = tmp.health()) {
                                 is ApiResult.Ok -> {
                                     val v = r.value.optText("version")?.let { " · opencode $it" } ?: ""
@@ -372,9 +382,15 @@ fun SettingsScreen(app: AppController, onBack: () -> Unit, onOpenConsole: () -> 
                     }
                 }, enabled = !testing) { Text(if (testing) "测试中…" else "连通测试") }
                 Button(onClick = {
-                    runCatching { app.saveRemote(url, user, pass.takeIf { it.isNotBlank() }) }
-                        .onSuccess { testResult = "✓ 已保存" }
-                        .onFailure { testResult = "✗ ${it.message}" }
+                    scope.launch {
+                        try {
+                            app.saveRemote(url, user, pass.takeIf { it.isNotBlank() })
+                            testResult = "✓ 已保存"
+                            pass = ""
+                        } catch (error: Exception) {
+                            testResult = "✗ ${error.message}"
+                        }
+                    }
                 }) { Text("保存") }
             }
             testResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
