@@ -197,6 +197,12 @@ internal object WebChrootCommand {
             "fi",
             "[ -x \"${d}ROOTFS_VIEW/usr/bin/env\" ] || { echo '[Chroot] rootfs /usr/bin/env is not executable' >&2; exit 126; }",
             "cd \"${d}ROOTFS_VIEW\"",
+            // Ownership marker for this app's rootfs. A chroot server reports /proc/<pid>/root
+            // as /mnt/rootfs (shared by every app using this path), so cleanup additionally
+            // checks this marker inside the chroot before killing a matching process.
+            "MARKER_DIR=\"${d}ROOTFS_VIEW/root/.local/state/opencode\"",
+            "mkdir -p \"${d}MARKER_DIR\"",
+            "printf '%s\\n' \"${d}APP_PID\" > \"${d}MARKER_DIR/web-server.owner\"",
             "exec chroot \"${d}ROOTFS_VIEW\" /usr/bin/env -i \\",
             "  HOME=/root USER=root LOGNAME=root SHELL=/bin/bash \\",
             "  LANG=C.UTF-8 LC_ALL=C.UTF-8 \\",
@@ -253,6 +259,10 @@ internal object WebChrootCommand {
             "  if [ \"${d}PROC_ROOT\" != \"${d}ROOTFS\" ] && [ \"${d}PROC_ROOT\" != /mnt/rootfs ]; then",
             "    continue",
             "  fi",
+            // Require this app's ownership marker (visible through the live chroot root).
+            "  if [ ! -f \"${d}PROC_ROOT/root/.local/state/opencode/web-server.owner\" ]; then",
+            "    continue",
+            "  fi",
             "  PROC_ARGS=${d}(tr '\\0' ' ' < /proc/${d}pid/cmdline 2>/dev/null || true)",
             "  PORT_VALUE=${d}(echo \"${d}PROC_ARGS\" | sed -n 's/.*--port \\([0-9][0-9]*\\).*/\\1/p')",
             "  [ -n \"${d}PORT_VALUE\" ] || continue",
@@ -260,7 +270,7 @@ internal object WebChrootCommand {
             "    kill -9 \"${d}pid\" 2>/dev/null || true",
             "  fi",
             "done",
-            "rm -f \"${d}ROOTFS/root/.local/state/opencode/web-server.pid\"",
+            "rm -f \"${d}ROOTFS/root/.local/state/opencode/web-server.pid\" \"${d}ROOTFS/root/.local/state/opencode/web-server.owner\"",
             "exit 0",
         ).joinToString("\n")
     }

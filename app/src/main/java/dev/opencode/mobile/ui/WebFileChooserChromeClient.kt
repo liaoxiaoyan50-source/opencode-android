@@ -31,13 +31,14 @@ internal class WebFileChooserChromeClient(
         pendingCallback?.onReceiveValue(null)
         pendingCallback = callback
 
-        val pickerIntent = runCatching { fileChooserParams?.createIntent() }
-            .getOrNull()
-            ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
+        // Use the intent the page asked for (accept types, multiple, capture) and never fall
+        // back to an unrestricted "*/*" picker: the WebView may host a remote origin, and a
+        // broad grant would let page JavaScript read arbitrary user documents.
+        val pickerIntent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
+        if (pickerIntent == null) {
+            complete(null)
+            return false
+        }
 
         return try {
             launchPicker(pickerIntent)

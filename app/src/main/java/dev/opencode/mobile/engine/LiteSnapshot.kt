@@ -22,12 +22,40 @@ import java.security.MessageDigest
 object SnapshotSource {
     /**
      * 默认下载基址 = 本项目自己的 GitHub Release(四件套与 APK 同 Release 发布)。
-     * 标签取 App 的 versionName(发布时 tag 去 v 前缀), 故 URL = {base}/v{versionName}/{file}。
+     * URL = {base}/{tag}/{file}, 其中 tag 取自 manifest.releaseTag(CI 在 tag 构建时写入)。
+     * 旧版 manifest 没有该字段时回退到 v{appVersionName}(历史行为, 仅兼容旧发布)。
      */
     const val DEFAULT_BASE = "https://github.com/liaoxiaoyan50-source/opencode-android/releases/download"
 
-    fun urlFor(base: String, appVersionName: String, fileName: String): String =
-        "${base.trimEnd('/')}/v$appVersionName/$fileName"
+    fun urlFor(
+        base: String,
+        releaseTag: String,
+        appVersionName: String,
+        fileName: String,
+    ): String {
+        val tag = releaseTag.trim().ifBlank { "v$appVersionName" }
+        require(tag.matches(Regex("""[A-Za-z0-9._-]+"""))) { "Invalid release tag: $tag" }
+        require(fileName.matches(Regex("""[A-Za-z0-9._-]+"""))) { "Invalid asset file name: $fileName" }
+        val normalized = normalizeBase(base)
+        return "$normalized/$tag/$fileName"
+    }
+
+    /** Accept only https release/mirror bases without query, fragment or userinfo. */
+    internal fun normalizeBase(base: String): String {
+        val trimmed = base.trim().trimEnd('/')
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+            ?: throw IllegalArgumentException("Invalid snapshot mirror URL")
+        require(uri.scheme.equals("https", ignoreCase = true)) {
+            "Snapshot mirror must use https"
+        }
+        require(!uri.host.isNullOrBlank() && !uri.rawAuthority.orEmpty().contains('@')) {
+            "Snapshot mirror host is invalid"
+        }
+        require(uri.rawQuery == null && uri.rawFragment == null) {
+            "Snapshot mirror must not contain query or fragment"
+        }
+        return trimmed
+    }
 }
 
 class LiteSnapshotDownloader(
@@ -61,11 +89,21 @@ class LiteSnapshotDownloader(
             if (existing > 0) header("Range", "bytes=$existing-")
         }.build()
 
-        http.newCall(req).execute().use { r ->
+        val response = http.newCall(req).execute()
+        response.use { r ->
             if (!r.isSuccessful) throw java.io.IOException("快照下载失败: HTTP ${r.code} (url=$url)")
             val body = r.body ?: throw java.io.IOException("快照下载失败: 空响应体")
-            // 仅当服务端确认分段(206)才续写; 否则从头覆盖
-            val append = existing > 0 && r.code == 206
+            // Only trust a 206 whose Content-Range starts exactly at our existing offset;
+            // anything else (transparent full response or mismatched range) restarts at zero.
+            val contentRange = r.header("Content-Range")
+            val rangeStart = contentRange?.let { parseContentRangeStart(it) }
+            val append = existing > 0 && r.code == 206 && rangeStart == existing
+            if (existing > 0 && r.code == 206 && rangeStart != existing) {
+                part.delete()
+            } else if (existing > 0 && r.code == 200) {
+                // Server ignored Range: overwrite the partial file from byte 0.
+                part.delete()
+            }
             val total = if (manifest.size > 0) manifest.size
                         else (if (append) existing else 0L) + body.contentLength()
             var read = if (append) existing else 0L
@@ -76,6 +114,10 @@ class LiteSnapshotDownloader(
                         val n = ins.read(buf); if (n < 0) break
                         out.write(buf, 0, n)
                         read += n
+                        if (manifest.size > 0 && read > manifest.size) {
+                            part.delete()
+                            throw java.io.IOException("快照下载超出预期大小: $read > ${manifest.size}")
+                        }
                         onProgress(read, total)
                     }
                 }
@@ -91,14 +133,39 @@ class LiteSnapshotDownloader(
             part.delete()
             throw IllegalStateException("下载快照 SHA-256 不匹配: 期望 ${manifest.sha256}, 实际 $actual")
         }
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) {
-            // rename 失败: 退化为复制
-            part.copyTo(target, overwrite = true)
+        if (manifest.size > 0 && part.length() != manifest.size) {
             part.delete()
+            throw IllegalStateException(
+                "下载快照大小不匹配: 期望 ${manifest.size}, 实际 ${part.length()}"
+            )
+        }
+        if (target.exists() && !target.delete()) {
+            throw IllegalStateException("无法覆盖已有快照文件: ${target.absolutePath}")
+        }
+        if (!part.renameTo(target)) {
+            // rename 失败: 退化为复制; 任一步失败都必须让调用方知道, 不能留下旧文件却返回成功。
+            runCatching { part.copyTo(target, overwrite = true) }
+                .getOrElse { error ->
+                    target.delete()
+                    part.delete()
+                    throw IllegalStateException("无法完成快照文件落盘: ${error.message}", error)
+                }
+            if (!part.delete()) {
+                throw IllegalStateException("无法清理快照临时文件: ${part.absolutePath}")
+            }
+        }
+        if (manifest.size > 0 && target.length() != manifest.size) {
+            target.delete()
+            throw IllegalStateException(
+                "快照文件落盘后大小异常: 期望 ${manifest.size}, 实际 ${target.length()}"
+            )
         }
         return target
     }
+
+    private fun parseContentRangeStart(value: String): Long? =
+        Regex("""bytes\s+(\d+)-\d+/\d+""", RegexOption.IGNORE_CASE)
+            .find(value)?.groupValues?.get(1)?.toLongOrNull()
 
     private fun sha256OfFile(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")

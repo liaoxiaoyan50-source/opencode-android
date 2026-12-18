@@ -30,4 +30,16 @@ class EngineBusTest {
         val failed = engineStateText(EngineState.Failed("链接失败", "diag"))
         assertTrue(failed.contains("失败") && failed.contains("链接失败"), failed)
     }
+    @Test
+    fun `remote url requires https except for loopback hosts`() {
+        assertEquals("https://example.com:8443", AppController.validateRemoteUrl("https://example.com:8443/"))
+        assertEquals("http://127.0.0.1:4096", AppController.validateRemoteUrl("http://127.0.0.1:4096"))
+        assertEquals("http://localhost:4096", AppController.validateRemoteUrl(" http://localhost:4096 "))
+        assertNull(AppController.validateRemoteUrl("http://example.com:4096"), "remote cleartext must be rejected")
+        assertNull(AppController.validateRemoteUrl("ftp://example.com"), "non-http schemes must be rejected")
+        assertNull(AppController.validateRemoteUrl("https://user:pw@example.com"), "userinfo must be rejected")
+        assertNull(AppController.validateRemoteUrl("https://example.com/?x=1"), "query must be rejected")
+        assertNull(AppController.validateRemoteUrl(""), "blank must be rejected")
+    }
+
 }

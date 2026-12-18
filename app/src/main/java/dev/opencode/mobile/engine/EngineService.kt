@@ -256,8 +256,11 @@ class EngineService : Service() {
     val handle = MutableSharedFlow<EngineHandle?>(replay = 1, extraBufferCapacity = 1)
 
     // ——— 核心字段 ———
-    private var engineProcess: Process? = null      // proot 子进程句柄
+    @Volatile private var engineProcess: Process? = null      // proot 子进程句柄
     private var engineJob: Job? = null              // 守护协程(bootSequence → superviseEngine)
+    // Every explicit stop bumps this; the IO supervisor checks it after blocking starts so a
+    // process that was launched concurrently with stopEngine() is never left behind.
+    private val stopGeneration = java.util.concurrent.atomic.AtomicLong(0)
     private var updateJob: Job? = null
     @Volatile private var updateInProgress = false
     private var pendingUpdateBackup: File? = null
@@ -303,11 +306,19 @@ class EngineService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        appendEngineNote("[${now()}] [service] 前台服务超时(startId=$startId, type=$fgsType)，停止引擎")
+        stopEngine("前台服务超时")
+        super.onTimeout(startId, fgsType)
+    }
+
     override fun onDestroy() {
+        stopGeneration.incrementAndGet()
         // 先杀引擎进程，再恢复尚未提交的更新备份，避免更新版进程继续使用已回滚文件。
         killQuietly(engineProcess)
         engineProcess = null
-        if (webUsesRootChroot) cleanUpStaleRootChrootServers()
+        // onDestroy runs on the main thread: schedule the su-based cleanup instead of blocking it.
+        if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = false)
         pendingUpdateBackup?.let { backup ->
             runCatching { OpenCodeBinaryInstaller.rollbackPrevious(rootfs, backup) }
         }
@@ -320,8 +331,9 @@ class EngineService : Service() {
     // ── 启动编排 ─────────────────────────────────────────────────
 
     private fun startForegroundAndEngine() {
-        if (updateInProgress) return
+        // startForegroundService() requires startForeground() before any early return.
         startAsForeground()
+        if (updateInProgress) return
         if (engineJob?.isActive == true) return // 防重复启动(服务重建/重复点击)
         engineJob = scope.launch { bootSequence() }
     }
@@ -500,7 +512,7 @@ class EngineService : Service() {
                 val downloadDir = File(cacheDir, "snapshot-dl")
 
                 suspend fun fetchAsset(asset: SnapshotManifest): File {
-                    val url = SnapshotSource.urlFor(base, appVersionName(), asset.file)
+                    val url = SnapshotSource.urlFor(base, asset.releaseTag, appVersionName(), asset.file)
                     appendEngineNote("[${now()}] [lite] 下载资产: $url")
                     return downloader.download(url, asset, downloadDir) { rb, tb ->
                         state.value = EngineState.Installing(InstallProgress.Verifying(rb, tb))
@@ -566,13 +578,24 @@ class EngineService : Service() {
 
             state.value = EngineState.Starting(mode, currentPort)
             val traceQemu = mode == ExecMode.QEMU && qemuDiagnosticAttempted
+            val generationAtStart = stopGeneration.get()
             val proc = startEngineProcess(mode, currentPort, traceQemu)
+            if (!currentCoroutineContext().isActive || stopGeneration.get() != generationAtStart) {
+                // stopEngine()/onDestroy() raced with the blocking start: never adopt this proc.
+                killQuietly(proc)
+                if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = true)
+                return
+            }
             engineProcess = proc
             val logPump = pumpEngineLog(proc, mode, currentPort)
 
             var wasReady = false
             val version = awaitHealthy(proc)
             if (version != null) {
+                if (!currentCoroutineContext().isActive) {
+                    killQuietly(proc)
+                    return
+                }
                 wasReady = true
                 warnVersionDrift(version)
                 failureTimes.clear()                 // 成功即重置 D8 计数与退避
@@ -591,7 +614,7 @@ class EngineService : Service() {
             }
             if (!wasReady) {
                 killQuietly(proc)
-                if (webUsesRootChroot) cleanUpStaleRootChrootServers()
+                if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = true)
                 // Drain stdout/stderr before creating a failure report or retrying;
                 // otherwise the final QEMU -strace lines can be lost to a race.
                 runCatching { logPump.join() }
@@ -671,12 +694,15 @@ class EngineService : Service() {
     }
 
     /**
-     * Kill leftover root-chroot `opencode serve` processes owned by this app's rootfs.
+     * Kill leftover root-chroot `opencode serve` processes owned by this app.
      *
-     * Runs `su` once per boot attempt. Failures are logged, never fatal: a device that
-     * denies root simply falls back to the existing PRoot path.
+     * Runs `su` on a dedicated single-thread executor so a call from the main thread
+     * (stopEngine/onDestroy) never blocks on process I/O. The single thread also serializes
+     * cleanup against a subsequent engine start: waits for the queued task before launching
+     * a new server, so an older stop-cleanup cannot kill the freshly started process.
+     * Failures are logged, never fatal: a device that denies root falls back to PRoot.
      */
-    private fun cleanUpStaleRootChrootServers() {
+    private fun cleanUpStaleRootChrootServers(waitForCompletion: Boolean) {
         if (!webUsesRootChroot) return
         val script = runCatching {
             WebChrootCommand.buildStaleCleanupCommand(
@@ -688,22 +714,33 @@ class EngineService : Service() {
             appendEngineNote("[${now()}] [root-chroot] 清理脚本构建失败: ${it.message}")
             return
         }
-        runCatching {
-            val proc = ProcessBuilder("su", "-c", "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(script)}")
-                .redirectErrorStream(true)
-                .start()
-            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            // onDestroy runs on the main thread: keep this bounded.
-            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
-                appendEngineNote("[${now()}] [root-chroot] 残留进程清理超时")
-            } else if (proc.exitValue() != 0) {
-                appendEngineNote("[${now()}] [root-chroot] 残留进程清理退出码=${proc.exitValue()} $output".trim())
-            } else {
-                appendEngineNote("[${now()}] [root-chroot] 已清理本 App rootfs 的遗留 serve 进程")
+        val future = cleanupExecutor.submit {
+            runCatching {
+                val proc = ProcessBuilder(
+                    "su", "-c", "/system/bin/sh -c ${NativeConsoleCommand.shellQuote(script)}"
+                ).redirectErrorStream(true).start()
+                val finished = proc.waitFor(CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    runCatching { proc.waitFor(1, TimeUnit.SECONDS) }
+                    appendEngineNote("[${now()}] [root-chroot] 残留进程清理超时")
+                    return@runCatching
+                }
+                val output = runCatching {
+                    proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrDefault("")
+                if (proc.exitValue() != 0) {
+                    appendEngineNote("[${now()}] [root-chroot] 残留进程清理退出码=${proc.exitValue()} ${output.trim()}")
+                } else {
+                    appendEngineNote("[${now()}] [root-chroot] 已清理本 App rootfs 的遗留 serve 进程")
+                }
+            }.onFailure {
+                appendEngineNote("[${now()}] [root-chroot] 残留进程清理失败: ${it.message}")
             }
-        }.onFailure {
-            appendEngineNote("[${now()}] [root-chroot] 残留进程清理失败: ${it.message}")
+        }
+        if (waitForCompletion) {
+            runCatching { future.get(CLEANUP_TIMEOUT_SECONDS + 2, TimeUnit.SECONDS) }
+                .onFailure { appendEngineNote("[${now()}] [root-chroot] 清理任务等待超时: ${it.message}") }
         }
     }
 
@@ -761,7 +798,7 @@ class EngineService : Service() {
         // Force-stop does not kill root-owned `opencode serve` children started through su.
         // Remove any server that belongs to this app's rootfs before starting a new one,
         // otherwise every cold start leaks a process and a port.
-        cleanUpStaleRootChrootServers()
+        cleanUpStaleRootChrootServers(waitForCompletion = true)
 
         val workspaceDir = workspace
         check(workspaceDir.isDirectory || workspaceDir.mkdirs()) {
@@ -1127,11 +1164,12 @@ class EngineService : Service() {
             return
         }
         appendEngineNote("[${now()}] [stop] $reason")
-        killQuietly(engineProcess)
-        engineProcess = null
-        if (webUsesRootChroot) cleanUpStaleRootChrootServers()
+        stopGeneration.incrementAndGet()
         engineJob?.cancel()
         engineJob = null
+        killQuietly(engineProcess)
+        engineProcess = null
+        if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = false)
         releaseWakeLock()
         // 收回句柄: 引擎已停止, UI 不得继续持有指向已死端口的 baseUrl 与已失效口令。
         handle.tryEmit(null)
@@ -1144,6 +1182,9 @@ class EngineService : Service() {
      * passes the same authenticated /api/info health check used by normal startup.
      */
     private fun updateOpenCode(intent: Intent?) {
+        // startForegroundService() was used to deliver this action: call startForeground()
+        // before any early return, otherwise Android kills the app for a missed FGS start.
+        startAsForeground()
         if (updateJob?.isActive == true) return
         val release = runCatching {
             OpenCodeRelease(
@@ -1162,17 +1203,19 @@ class EngineService : Service() {
         }
 
         updateInProgress = true
-        startAsForeground()
         updateJob = scope.launch {
             val wasRunning = engineJob?.isActive == true
             var archive: File? = null
             var backup: File? = null
             try {
                 appendEngineNote("[${now()}] [update] 开始更新 OpenCode CLI: ${release.version}")
-                killQuietly(engineProcess)
-                engineProcess = null
+                stopGeneration.incrementAndGet()
                 engineJob?.cancel()
                 engineJob = null
+                killQuietly(engineProcess)
+                engineProcess = null
+                handle.tryEmit(null)
+                if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = true)
                 releaseWakeLock()
                 state.value = EngineState.Stopped
 
@@ -1214,10 +1257,13 @@ class EngineService : Service() {
                 appendEngineNote("[${now()}] [update] OpenCode CLI 更新完成并通过 /api/info: ${ready.ocVersion}")
             } catch (error: Throwable) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
+                stopGeneration.incrementAndGet()
                 engineJob?.cancel()
                 engineJob = null
                 killQuietly(engineProcess)
                 engineProcess = null
+                handle.tryEmit(null)
+                if (webUsesRootChroot) cleanUpStaleRootChrootServers(waitForCompletion = true)
                 releaseWakeLock()
                 // Never leave a stale Ready state pointing at the process just terminated above.
                 state.value = EngineState.Stopped
@@ -1412,6 +1458,7 @@ class EngineService : Service() {
             engineFile = stringField("engineFile"),
             engineSha256 = stringField("engineSha256"),
             engineSize = longField("engineSize"),
+            releaseTag = Regex("\"releaseTag\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1).orEmpty(),
         )
     }.getOrNull()
 
@@ -1420,6 +1467,13 @@ class EngineService : Service() {
     companion object {
         const val CHANNEL_ENGINE = "engine"
         const val NOTIFY_ID = 1001
+        private const val CLEANUP_TIMEOUT_SECONDS = 3L
+        // Process-wide single thread: serializes stop-cleaning with the next launch's cleanup
+        // and keeps main-thread callers non-blocking.
+        private val cleanupExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "opencode-chroot-cleanup").apply { isDaemon = true }
+            }
         private const val NOTIFY_ID_FAILED = 1002
         const val ACTION_START = "dev.opencode.mobile.engine.START"
         const val ACTION_STOP = "dev.opencode.mobile.engine.STOP"

@@ -8,7 +8,8 @@
                                    startForeground(..., FOREGROUND_SERVICE_TYPE_DATA_SYNC) 对应
        * WAKE_LOCK ............... P1 D8 PARTIAL_WAKE_LOCK（上限 6h 可配）
        * POST_NOTIFICATIONS ...... API 33+ 前台服务通知需运行时授权
-       * usesCleartextTraffic=true  引擎走 http://127.0.0.1（明文回环），无 TLS 证书
+       * usesCleartextTraffic=true  引擎走 http://127.0.0.1（明文回环）；远程模式由
+                                AppController 校验强制 https，避免配对码/session cookie 明文外泄
        * allowBackup=false ....... 引擎二进制/凭据不可云备份（安全）
      extractNativeLibs 由 app/build.gradle.kts packaging.jniLibs.useLegacyPackaging=true
      生成（D4 发布阻断级），release.yml "Gate 4" 对最终 APK 断言，勿在此硬编码。

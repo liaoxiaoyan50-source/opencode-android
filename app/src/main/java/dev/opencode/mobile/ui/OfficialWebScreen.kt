@@ -232,6 +232,15 @@ internal fun OfficialWebScreen(
                                 )
                             }
                         },
+                        onRelease = { webView ->
+                            // AndroidView does not destroy WebView automatically. Without this,
+                            // every client/credential change leaks a Chromium instance and keeps
+                            // the previous session cookie alive in the process-global store.
+                            if (activeWebView === webView) activeWebView = null
+                            runCatching { webView.stopLoading() }
+                            runCatching { webView.loadUrl("about:blank") }
+                            runCatching { webView.destroy() }
+                        },
                     )
 
                     if (loading && pageError == null) {

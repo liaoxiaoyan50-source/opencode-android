@@ -52,6 +52,8 @@ class WebChrootCommandTest {
         assertFalse(script.contains("mount \"\$STORAGE_ROOT\" \"\$ROOTFS_VIEW/sdcard\""))
         assertTrue(script.contains("cd \"\$ROOTFS_VIEW\""))
         assertTrue(script.contains("exec chroot \"\$ROOTFS_VIEW\""))
+        assertTrue(script.contains("MARKER_DIR=") && script.contains("web-server.owner"),
+            "launcher must stamp an ownership marker for safe stale-process cleanup")
         assertTrue(script.contains("opencode serve --hostname 127.0.0.1 --port 49375"))
         assertTrue(script.contains("OPENCODE_PTY_SOCKET_DIR=\"\$PTY_SOCKET_DIR\""))
         assertTrue(script.contains("XDG_CACHE_HOME=/root/.local/opencode-root-cache"))
@@ -144,6 +146,7 @@ class WebChrootCommandTest {
         assertTrue(script.contains("/mnt/rootfs"))
         assertTrue(script.contains("--port"))
         assertTrue(script.contains("kill -9"))
+        assertTrue(script.contains("web-server.owner"), "cleanup must require this app's ownership marker")
         assertFalse(script.contains("pkill -f 'opencode'"), "must not kill unrelated opencode processes")
     }
 

@@ -104,4 +104,18 @@ class LiteSnapshotDownloaderTest {
             dl().download(url, manifest(sha(payload)), dest)
         }
     }
+    @Test
+    fun `snapshot url uses manifest releaseTag and falls back to versionName`() {
+        val base = "https://github.com/liaoxiaoyan50-source/opencode-android/releases/download/"
+        assertEquals(
+            "https://github.com/liaoxiaoyan50-source/opencode-android/releases/download/v1.0.4/oc-ubuntu-arm64.tar.gz",
+            SnapshotSource.urlFor(base, "v1.0.4", "1.0.4", "oc-ubuntu-arm64.tar.gz"),
+        )
+        assertEquals(
+            "https://github.com/liaoxiaoyan50-source/opencode-android/releases/download/v1.0.4/oc-ubuntu-arm64.tar.gz",
+            SnapshotSource.urlFor(base, "", "1.0.4", "oc-ubuntu-arm64.tar.gz"),
+            "missing releaseTag must keep the legacy v{versionName} fallback",
+        )
+    }
+
 }

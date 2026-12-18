@@ -102,9 +102,12 @@ class AppController(context: Context, val scope: CoroutineScope) {
     val client: StateFlow<EngineClient?> = combine(engineMode, remote, handleOrNull) { mode, cfg, handle ->
         when (mode) {
             MODE_NONE -> {
-                if (cfg.url.isBlank()) null
+                // Only build a client for a usable remote URL; malformed or cleartext
+                // remote endpoints are rejected instead of silently pairing over HTTP.
+                val validated = validateRemoteUrl(cfg.url)
+                if (validated == null) null
                 else EngineClient(
-                    baseUrl = cfg.url,                                    // P1 §3.4: 用户配置 http(s)://host[:port]
+                    baseUrl = validated,                                  // P1 §3.4: 远程必须 https
                     // 用户配置的用户名; 留空回落到 opencode(与服务端默认一致)。
                     username = cfg.user.ifBlank { DEFAULT_USER },
                     password = KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: "", // Keystore 密文解密, 仅内存
@@ -120,7 +123,9 @@ class AppController(context: Context, val scope: CoroutineScope) {
 
     /** 保存 None 远程配置(密码走 KeyVault 密文, P2-5); 保存即触发 client 重建 */
     fun saveRemote(url: String, user: String, password: String?) {
-        uiPrefs.edit().putString(KEY_REMOTE_URL, url.trim()).putString(KEY_REMOTE_USER, user.trim()).apply()
+        val normalized = validateRemoteUrl(url)
+            ?: throw IllegalArgumentException("远程地址必须是合法的 https URL")
+        uiPrefs.edit().putString(KEY_REMOTE_URL, normalized).putString(KEY_REMOTE_USER, user.trim()).apply()
         if (password != null && password.isNotBlank()) {
             KeyVault.put(appCtx, KeyVault.REMOTE_ID, password) // Keystore AES-256-GCM 密文(见 SettingsScreen.kt)
         }
@@ -141,6 +146,25 @@ class AppController(context: Context, val scope: CoroutineScope) {
     }
 
     companion object {
+        /**
+         * Remote (None mode) servers must be reached over TLS: the pairing code and the
+         * resulting browser session cookie are credentials, and Basic Auth is sent on every
+         * request. Cleartext http is therefore rejected for non-loopback hosts.
+         * Returns the normalized base URL, or null when unusable.
+         */
+        internal fun validateRemoteUrl(raw: String): String? {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val host = uri.host
+            if (host.isNullOrBlank() || uri.rawQuery != null || uri.rawFragment != null) return null
+            if (uri.rawAuthority.orEmpty().contains('@')) return null
+            val loopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https" && !(scheme == "http" && loopback)) return null
+            return trimmed
+        }
+
         const val UI_PREFS = "ui_settings"
         const val KEY_MODE = "engine_mode"       // "local" | "none"
         const val KEY_REMOTE_URL = "remote_url"  // None 模式地址(非机密, 明文可存)
