@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /** 引擎流静态桥: P3 集成点 = EngineService.onCreate 调用 attach(this) */
@@ -92,7 +94,7 @@ class AppController(context: Context, val scope: CoroutineScope) {
     private fun loadRemote(): RemoteCfg = RemoteCfg(
         url = uiPrefs.getString(KEY_REMOTE_URL, "").orEmpty(),
         user = uiPrefs.getString(KEY_REMOTE_USER, "").orEmpty(),
-        hasPassword = KeyVault.get(appCtx, KeyVault.REMOTE_ID) != null,
+        hasPassword = KeyVault.has(appCtx, KeyVault.REMOTE_ID),
     )
 
     /** handle 流转 nullable: 引擎未 READY 或已停止/失败时为 null(SharedFlow 无首发值时 combine 不发射的对策) */
@@ -100,35 +102,52 @@ class AppController(context: Context, val scope: CoroutineScope) {
         EngineBus.handle.onStart { emit(null) }
 
     val client: StateFlow<EngineClient?> = combine(engineMode, remote, handleOrNull) { mode, cfg, handle ->
+        Triple(mode, cfg, handle)
+    }.transform { (mode, cfg, handle) ->
         when (mode) {
             MODE_NONE -> {
                 // Only build a client for a usable remote URL; malformed or cleartext
                 // remote endpoints are rejected instead of silently pairing over HTTP.
                 val validated = validateRemoteUrl(cfg.url)
-                if (validated == null) null
-                else EngineClient(
-                    baseUrl = validated,                                  // P1 §3.4: 远程必须 https
-                    // 用户配置的用户名; 留空回落到 opencode(与服务端默认一致)。
-                    username = cfg.user.ifBlank { DEFAULT_USER },
-                    password = KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: "", // Keystore 密文解密, 仅内存
-                    scope = scope,
-                )
+                if (validated == null) {
+                    emit(null)
+                } else {
+                    // AndroidKeyStore decrypts can block on hardware-backed keys; never do
+                    // that on the Main dispatcher that drives this flow.
+                    val secret = withContext(Dispatchers.IO) {
+                        KeyVault.get(appCtx, KeyVault.REMOTE_ID) ?: ""
+                    }
+                    emit(
+                        EngineClient(
+                            baseUrl = validated,                          // P1 §3.4: 远程必须 https
+                            // 用户配置的用户名; 留空回落到 opencode(与服务端默认一致)。
+                            username = cfg.user.ifBlank { DEFAULT_USER },
+                            password = secret,
+                            scope = scope,
+                        )
+                    )
+                }
             }
-            else -> handle?.let {
-                // P1 §3.4/P3 §7.1: 本地引擎用户名固定 opencode, 密码 = 本轮 EngineHandle.password
-                EngineClient(baseUrl = it.baseUrl, username = DEFAULT_USER, password = it.password, scope = scope)
-            }
+            else -> emit(
+                handle?.let {
+                    // P1 §3.4/P3 §7.1: 本地引擎用户名固定 opencode, 密码 = 本轮 EngineHandle.password
+                    EngineClient(baseUrl = it.baseUrl, username = DEFAULT_USER, password = it.password, scope = scope)
+                }
+            )
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** 保存 None 远程配置(密码走 KeyVault 密文, P2-5); 保存即触发 client 重建 */
-    fun saveRemote(url: String, user: String, password: String?) {
+    suspend fun saveRemote(url: String, user: String, password: String?) {
         val normalized = validateRemoteUrl(url)
             ?: throw IllegalArgumentException("远程地址必须是合法的 https URL")
-        uiPrefs.edit().putString(KEY_REMOTE_URL, normalized).putString(KEY_REMOTE_USER, user.trim()).apply()
         if (password != null && password.isNotBlank()) {
-            KeyVault.put(appCtx, KeyVault.REMOTE_ID, password) // Keystore AES-256-GCM 密文(见 SettingsScreen.kt)
+            // AndroidKeyStore encryption can block; keep it off the caller (Main) thread.
+            withContext(Dispatchers.IO) {
+                KeyVault.put(appCtx, KeyVault.REMOTE_ID, password)
+            }
         }
+        uiPrefs.edit().putString(KEY_REMOTE_URL, normalized).putString(KEY_REMOTE_USER, user.trim()).apply()
         remote.value = loadRemote()
     }
 

@@ -37,15 +37,21 @@ class EngineServiceTest {
         assertTrue(cmd.first().endsWith("libproot.so"), "首元素须为 libproot.so: ${cmd.first()}")
         // 根文件系统 -r 指向 rootfs
         assertTrue(cmd.contains("-r"), "缺 -r rootfs")
-        // guest 尾部: env -i ... opencode serve --hostname 127.0.0.1 --port 4096
-        assertTrue(cmd.contains("serve"), "缺 serve")
-        assertTrue(cmd.contains("--hostname"), "缺 --hostname")
-        assertTrue(cmd.contains("127.0.0.1"), "缺回环地址(安全红线)")
-        assertTrue(cmd.contains("49375"), "缺端口")
+        // guest 尾部: sh -c "read pw; exec env -i ... opencode serve --hostname 127.0.0.1 --port N"
+        val guestScript = cmd.last()
+        assertTrue(guestScript.contains("serve"), "缺 serve: $guestScript")
+        assertTrue(guestScript.contains("--hostname"), "缺 --hostname")
+        assertTrue(guestScript.contains("127.0.0.1"), "缺回环地址(安全红线)")
+        assertTrue(guestScript.contains("49375"), "缺端口")
+        // The Basic Auth password must arrive on stdin, not in the visible argv.
+        assertTrue(guestScript.contains("IFS= read -r OC_PW"), "口令必须由 stdin 传入")
+        assertTrue(guestScript.contains("OPENCODE_PASSWORD=\"\$OC_PW\""), "口令只经 shell 变量注入 guest")
+        assertTrue(cmd.none { it.contains("OPENCODE_PASSWORD=") && !it.contains("OC_PW") },
+            "不得把明文口令写进命令行参数: $cmd")
         // Keep the guest Unix socket under a short, pre-created rootfs path for PRoot.
-        assertTrue(cmd.contains("XDG_STATE_HOME=/root/.local/state"))
-        assertTrue(cmd.contains("TMPDIR=/root/.local/tmp"))
-        assertTrue(cmd.contains("OPENCODE_PTY_SOCKET_DIR=/x"), "PTY socket base must stay short inside the PRoot rootfs")
+        assertTrue(guestScript.contains("XDG_STATE_HOME=/root/.local/state"))
+        assertTrue(guestScript.contains("TMPDIR=/root/.local/tmp"))
+        assertTrue(guestScript.contains("OPENCODE_PTY_SOCKET_DIR=/x"), "PTY socket base must stay short inside the PRoot rootfs")
         assertTrue(java.io.File(RuntimeEnvironment.getApplication().filesDir, "rootfs/x").isDirectory)
         // 安全: 绝不出现 0.0.0.0
         assertTrue(cmd.none { it == "0.0.0.0" }, "不得绑 0.0.0.0")

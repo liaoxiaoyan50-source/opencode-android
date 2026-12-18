@@ -679,7 +679,7 @@ class EngineService : Service() {
     /** 拉起 proot 子进程; PROOT_LOADER 与 PROOT_TMP_DIR 都是宿主侧环境变量，不进 guest */
     private fun startEngineProcess(mode: ExecMode, port: Int, traceQemu: Boolean = false): Process {
         if (webUsesRootChroot) return startRootChrootEngineProcess(port)
-        return ProcessBuilder(buildProotCommand(mode, port, traceQemu))
+        val process = ProcessBuilder(buildProotCommand(mode, port, traceQemu))
             .redirectErrorStream(true)
             .apply {
                 // The external loader is stored in nativeLibraryDir (APK jniLibs extraction),
@@ -691,6 +691,19 @@ class EngineService : Service() {
                 )
             }
             .start()
+        // The guest shell reads exactly one line. Close stdin afterwards so the server never
+        // inherits an app-held pipe that could block on shutdown.
+        runCatching {
+            process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(enginePassword)
+                writer.write("\n")
+                writer.flush()
+            }
+        }.onFailure { error ->
+            killQuietly(process)
+            throw IllegalStateException("无法向 PRoot 引擎传递口令: ${error.message}", error)
+        }
+        return process
     }
 
     /**
@@ -947,7 +960,6 @@ class EngineService : Service() {
             "HTTP_PROXY=${Settings.proxy(this)}",        // P1 §3.6: 用户配置代理(可为空)
             "HTTPS_PROXY=${Settings.proxy(this)}",
             "NO_PROXY=127.0.0.1,localhost",              // P1 §3.6: 本机回调不走代理
-            "OPENCODE_PASSWORD=$enginePassword",  // P1 §3.4/§3.6: 本轮随机口令(仅进程环境, 不落盘)
         )
         val binds = mutableListOf(
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
@@ -976,10 +988,14 @@ class EngineService : Service() {
         )
         storageBindings.warnings.forEach { appendEngineNote("[${now()}] [storage] $it") }
         binds.addAll(storageBindings.arguments)
+        // The Basic Auth password is delivered on stdin, never as an argv entry or an
+        // inherited environment value: /proc/<pid>/cmdline must not contain it. The guest
+        // shell reads one line, exports it for the server process only, and then execs.
+        val envArgs = env.joinToString(" ") { NativeConsoleCommand.shellQuote(it) }
         val guest = listOf(
-            "/usr/bin/env", "-i", *env.toTypedArray(),
-            // P1 §3.6: opencode serve 无头模式, 绑定 loopback
-            "opencode", "serve", "--hostname", "127.0.0.1", "--port", port.toString(),
+            "/bin/sh", "-c",
+            "IFS= read -r OC_PW; exec /usr/bin/env -i $envArgs " +
+                "OPENCODE_PASSWORD=\"\$OC_PW\" opencode serve --hostname 127.0.0.1 --port $port",
         )
         return when (mode) {
             ExecMode.DIRECT -> listOf(proot, "--kill-on-exit", "-0", "-w", "/root",
