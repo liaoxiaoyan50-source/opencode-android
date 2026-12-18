@@ -96,6 +96,7 @@ internal object StorageUsageReport {
         if (!root.exists()) return emptyMap()
         val sizes = HashMap<String, Long>()
         val seenFileKeys = HashSet<String>()
+        val rootStore = runCatching { Files.getFileStore(root.toPath()).name() }.getOrNull()
 
         fun walk(current: File): Long {
             val attributes = runCatching {
@@ -109,6 +110,13 @@ internal object StorageUsageReport {
             val size = when {
                 attributes.isSymbolicLink -> 0L
                 attributes.isDirectory -> {
+                    // A nested mount (e.g. app-specific storage under a shared tree) belongs to
+                    // another filesystem; do not traverse it, or sizes cross device boundaries.
+                    if (current != root && rootStore != null &&
+                        runCatching { Files.getFileStore(current.toPath()).name() }.getOrNull() != rootStore
+                    ) {
+                        return 0L
+                    }
                     var total = 0L
                     current.listFiles()?.forEach { child ->
                         val childBytes = walk(child)

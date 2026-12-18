@@ -52,12 +52,36 @@ internal class BoundedLogFile(
 
         val keep = minOf(length, retainedBytes).toInt()
         val tail = ByteArray(keep)
-        RandomAccessFile(file, "rw").use { log ->
+        RandomAccessFile(file, "r").use { log ->
             log.seek(length - keep)
             log.readFully(tail)
-            log.seek(0)
-            log.write(tail)
-            log.setLength(keep.toLong())
+        }
+        // Rewrite into a sibling file and rename atomically: in-place truncation lets a
+        // concurrent reader observe a torn or temporarily empty log.
+        val tmp = File(file.parentFile, file.name + ".trim")
+        FileOutputStream(tmp, false).use { out ->
+            out.write(tail)
+            out.flush()
+            runCatching { out.fd.sync() }
+        }
+        val replaced = runCatching {
+            java.nio.file.Files.move(
+                tmp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+            true
+        }.getOrDefault(false)
+        if (!replaced) {
+            // Fallback for filesystems that cannot do an atomic replace.
+            runCatching { tmp.renameTo(file) }
+            if (tmp.exists()) {
+                FileOutputStream(file, false).use { out ->
+                    out.write(tail)
+                    runCatching { out.fd.sync() }
+                }
+                tmp.delete()
+            }
         }
     }
 
