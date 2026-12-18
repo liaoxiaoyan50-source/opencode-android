@@ -439,7 +439,16 @@ class SnapshotInstaller(
             // been moved into place and its ready marker has been verified.
             val oldDir = dirs.old
             if (oldDir.exists() && !oldDir.deleteRecursivelyNoFollowLinks()) {
-                throw IllegalStateException("无法清理上次快照备份: ${oldDir.absolutePath}")
+                // A previous backup can contain root-owned files the app UID cannot unlink
+                // (written by the chroot server). Move it out of the way under a unique name
+                // and continue: blocking the whole install would make upgrades impossible.
+                // A later root-capable cleanup can reclaim it.
+                val parked = File(oldDir.parentFile, "rootfs.old.${System.currentTimeMillis()}")
+                if (!oldDir.renameTo(parked)) {
+                    throw IllegalStateException(
+                        "无法清理或移开上次快照备份: ${oldDir.absolutePath}。请通过诊断报告清理后重试。"
+                    )
+                }
             }
             if (rootfsDir.exists() && !rootfsDir.renameTo(oldDir)) {
                 throw IllegalStateException(

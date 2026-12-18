@@ -512,4 +512,28 @@ class SnapshotInstallerTest {
         }
     }
 
+    @Test
+    fun `undeletable stale backup does not block a new install`() = runTest {
+        val tar = makeTarGz(mapOf("marker" to "fresh"))
+        // Simulate a previous backup whose cleanup fails (root-owned files in the chroot case).
+        File(base, "rootfs.old").mkdirs()
+        File(base, "rootfs.old/root/.local/share/opencode").mkdirs()
+        File(base, "rootfs.old/root/.local/share/opencode/opencode.db").writeText("OLD")
+        val guarded = SnapshotInstaller(
+            dirs = SnapshotInstaller.Dirs.fromFilesDir(base),
+            deleteTree = { target ->
+                if (target.name == "rootfs.old") false else target.deleteRecursivelyNoFollowLinks()
+            },
+        )
+        withContext(Dispatchers.IO) {
+            guarded.install(openStream = { ByteArrayInputStream(tar) }, totalBytes = -1,
+                manifest = manifestOf(tar, "v-after-blocked-cleanup"))
+        }
+        assertEquals("v-after-blocked-cleanup", guarded.installedVersion())
+        assertEquals("fresh", File(guarded.rootfsDir, "marker").readText())
+        assertTrue(!File(base, "rootfs.old/root/.local/share/opencode/opencode.db").exists()
+                || File(base, "rootfs.old").exists(),
+            "无法删除的旧备份应被移开或保留, 不得中断安装")
+    }
+
 }
