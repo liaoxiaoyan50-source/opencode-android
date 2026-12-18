@@ -273,6 +273,18 @@ jobs:
           TEST_LOG_FILE: unit-test.log
         run: bash scripts/gradle-test-retry.sh ./gradlew :app:compileLiteDebugKotlin :app:testLiteDebugUnitTest --stacktrace
 
+      - name: Upload unit-test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: v2-unit-test-logs-${{ github.run_id }}
+          path: |
+            unit-test.log
+            app/build/reports/tests/testLiteDebugUnitTest/
+            app/build/test-results/testLiteDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # ② job_android: 原生两库 NDK 编译 + 双变体签名 APK
   job_android:
     needs: job_snapshot
