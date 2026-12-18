@@ -71,16 +71,20 @@ class NativeConsoleSession private constructor(
     }
 
     fun close() {
-        if (process.isAlive) {
-            runCatching {
-                process.outputStream.write(4)
-                process.outputStream.flush()
-            }
-            if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
-                process.destroy()
-            }
-            if (!runCatching { process.waitFor(800, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
-                process.destroyForcibly()
+        // Share the write lock with sendLine()/sendControl() so a concurrent write can never
+        // hit a stream that close() is tearing down.
+        synchronized(writeLock) {
+            if (process.isAlive) {
+                runCatching {
+                    process.outputStream.write(4)
+                    process.outputStream.flush()
+                }
+                if (!runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                    process.destroy()
+                }
+                if (!runCatching { process.waitFor(800, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                    process.destroyForcibly()
+                }
             }
         }
         readerJob.cancel()

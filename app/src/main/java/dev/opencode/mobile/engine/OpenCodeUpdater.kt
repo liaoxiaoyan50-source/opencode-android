@@ -132,6 +132,16 @@ class OpenCodeReleaseUpdater(
         if (!destination.isDirectory && !destination.mkdirs()) {
             throw java.io.IOException("Cannot create OpenCode update directory: ${destination.absolutePath}")
         }
+        // Reject early when the device cannot hold the download plus the existing binary.
+        val free = destination.usableSpace
+        if (free in 1 until release.size) {
+            throw java.io.IOException(
+                "Insufficient space for OpenCode update: need ${release.size} bytes, free ${free}"
+            )
+        }
+        // Drop archives from earlier versions so repeated updates cannot accumulate.
+        destination.listFiles { f -> f.name.endsWith(".tar.gz") && f.name != "opencode-${release.version}.tar.gz" }
+            ?.forEach { runCatching { it.delete() } }
         val temporary = File(destination, "opencode-${release.version}.tar.gz.part")
         val target = File(destination, "opencode-${release.version}.tar.gz")
         if (temporary.exists() && !temporary.delete()) {

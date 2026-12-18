@@ -192,9 +192,6 @@ class MainActivity : ComponentActivity() { // P3 MAIN_ACTIVITY(L798) 通知点�
         super.onDestroy()
     }
 
-    private companion object {
-        const val REQ_POST_NOTIFICATIONS = 100
-    }
 }
 
 // ─────────────────────────── 导航 ───────────────────────────
