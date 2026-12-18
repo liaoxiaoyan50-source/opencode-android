@@ -9,6 +9,8 @@ import dev.opencode.mobile.engine.EngineState
 import dev.opencode.mobile.engine.ExecMode
 import dev.opencode.mobile.engine.InstallProgress
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EngineBusTest {
